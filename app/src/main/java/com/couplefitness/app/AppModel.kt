@@ -8,7 +8,13 @@ import com.couplefitness.app.ai.ChatMsg
 import com.couplefitness.app.ai.MealAi
 import com.couplefitness.app.data.*
 import com.couplefitness.app.domain.*
+import com.couplefitness.app.sync.FriendSync
+import com.couplefitness.app.sync.MyPublicData
+import com.couplefitness.app.sync.SyncException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.io.Closeable
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -24,12 +30,21 @@ data class MealChat(
     val error: String? = null,
 )
 
+sealed interface SyncStatus {
+    data object Off : SyncStatus
+    data object Connecting : SyncStatus
+    data class Online(val code: String) : SyncStatus
+    data class Failed(val message: String) : SyncStatus
+}
+
 class AppModel(
     private val store: Store?,
     initial: AppState? = null,
     val clock: () -> LocalDateTime = { LocalDateTime.now() },
     private val rnd: Random = Random.Default,
     private val aiFactory: (AiSettings) -> MealAi = { MealAi.from(it) },
+    /** Builds the cloud sync from a google-services.json; null = sync unavailable (tests/previews). */
+    private val syncFactory: ((String) -> FriendSync)? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(initial ?: store?.load() ?: AppState())
@@ -44,15 +59,128 @@ class AppModel(
 
     val today: LocalDate get() = clock().toLocalDate()
 
-    init { settle() }
+    private val _sync = MutableStateFlow<SyncStatus>(SyncStatus.Off)
+    val syncStatus: StateFlow<SyncStatus> = _sync.asStateFlow()
+    private var sync: FriendSync? = null
+    private var observer: Closeable? = null
+    private var observedUids: List<String> = emptyList()
+    private var publishJob: Job? = null
+
+    init {
+        settle()
+        if (_state.value.sync.firebaseConfig.isNotBlank()) startSync()
+    }
 
     /** Pays out bonuses for days that have ended. Call on start and when the app resumes. */
     fun settle() = apply { Game.settlePastDays(_state.value, today) }
 
     private fun commit(s: AppState) {
+        val old = _state.value
         _state.value = s
         store?.save(s)
+        if (sync != null && (old.days != s.days || old.profile != s.profile)) schedulePublish()
+        if (sync != null && remoteUids(old) != remoteUids(s)) restartObserver()
     }
+
+    // ---- Cloud friend sync ----
+
+    private fun remoteUids(s: AppState) = s.friends.mapNotNull { it.remoteUid }.sorted()
+
+    private fun toast(msg: String) = _toasts.update { it + msg }
+
+    fun setFirebaseConfig(json: String) {
+        stopSync()
+        commit(_state.value.copy(sync = _state.value.sync.copy(firebaseConfig = json.trim())))
+        if (json.isNotBlank()) startSync() else _sync.value = SyncStatus.Off
+    }
+
+    fun startSync() {
+        val factory = syncFactory ?: return
+        val cfg = _state.value.sync.firebaseConfig
+        if (cfg.isBlank() || _state.value.profile == null) return
+        _sync.value = SyncStatus.Connecting
+        viewModelScope.launch {
+            try {
+                val sy = factory(cfg)
+                val uid = sy.connect()
+                val code = sy.ensureFriendCode(_state.value.sync.friendCode.takeIf { _state.value.sync.uid == uid })
+                sync = sy
+                commit(_state.value.copy(sync = _state.value.sync.copy(uid = uid, friendCode = code)))
+                publishNow()
+                restartObserver()
+                _sync.value = SyncStatus.Online(code)
+            } catch (e: SyncException) {
+                _sync.value = SyncStatus.Failed(e.message ?: "Hata")
+            } catch (e: Exception) {
+                _sync.value = SyncStatus.Failed("Firebase hatası: ${e.message}")
+            }
+        }
+    }
+
+    private fun stopSync() {
+        observer?.close(); observer = null; observedUids = emptyList()
+        sync = null
+        publishJob?.cancel()
+    }
+
+    private suspend fun publishNow() {
+        val sy = sync ?: return
+        val p = _state.value.profile ?: return
+        sy.publish(MyPublicData(p.name, p.gender, p.look, Game.recentDays(_state.value, today)))
+    }
+
+    private fun schedulePublish() {
+        publishJob?.cancel()
+        publishJob = viewModelScope.launch {
+            delay(1500) // batch quick tick/untick bursts into one write
+            try { publishNow() } catch (e: SyncException) { toast(e.message ?: "Senkron hatası") }
+        }
+    }
+
+    private fun restartObserver() {
+        val sy = sync ?: return
+        val uids = remoteUids(_state.value)
+        if (observer != null && uids == observedUids) return
+        observer?.close()
+        observedUids = uids
+        observer = sy.observe(
+            uids,
+            onFriends = { users -> commit(Game.mergeRemoteFriends(_state.value, users.filter { it.uid in observedUids })) },
+            onIncoming = { added, removed -> onIncoming(added, removed) },
+            onError = { toast(it) },
+        )
+    }
+
+    private fun onIncoming(added: List<String>, removed: List<String>) {
+        if (removed.isNotEmpty()) {
+            commit(_state.value.copy(friends = _state.value.friends.filterNot { it.remoteUid in removed }))
+        }
+        val newOnes = added.filter { uid -> _state.value.friends.none { it.remoteUid == uid } }
+        if (newOnes.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val users = sync?.fetch(newOnes).orEmpty()
+                commit(Game.mergeRemoteFriends(_state.value, users))
+                users.forEach { toast("${it.name} seni arkadaş olarak ekledi!") }
+            } catch (e: SyncException) { toast(e.message ?: "Senkron hatası") }
+        }
+    }
+
+    fun addFriendByCode(code: String, onDone: (Boolean) -> Unit = {}) {
+        val sy = sync ?: run { toast("Önce Profil'den Firebase senkronunu aç."); onDone(false); return }
+        viewModelScope.launch {
+            try {
+                val u = sy.addByCode(code)
+                commit(Game.mergeRemoteFriends(_state.value, listOf(u)))
+                toast("${u.name} eklendi!")
+                onDone(true)
+            } catch (e: SyncException) {
+                toast(e.message ?: "Eklenemedi"); onDone(false)
+            }
+        }
+    }
+
+    override fun onCleared() { stopSync() }
 
     private fun apply(f: (AppState) -> Outcome) {
         val o = f(_state.value)
@@ -64,11 +192,15 @@ class AppModel(
 
     // ---- Onboarding / profile ----
 
-    fun saveProfile(p: Profile) = commit(_state.value.copy(profile = p))
+    fun saveProfile(p: Profile) {
+        val first = _state.value.profile == null
+        commit(_state.value.copy(profile = p))
+        if (first && sync == null) startSync()
+    }
 
     fun updateAi(f: (AiSettings) -> AiSettings) = commit(_state.value.copy(ai = f(_state.value.ai)))
 
-    fun resetAll() = commit(AppState())
+    fun resetAll() { stopSync(); _sync.value = SyncStatus.Off; commit(AppState()) }
 
     // ---- Tasks ----
 
@@ -80,7 +212,12 @@ class AppModel(
     // ---- Friends ----
 
     fun addFriend(name: String, gender: Gender) { if (name.isNotBlank()) commit(Game.addFriend(_state.value, name, gender, rnd)) }
-    fun removeFriend(id: Long) = commit(Game.removeFriend(_state.value, id))
+    fun removeFriend(id: Long) {
+        val f = _state.value.friends.firstOrNull { it.id == id } ?: return
+        commit(Game.removeFriend(_state.value, id))
+        val uid = f.remoteUid ?: return
+        viewModelScope.launch { try { sync?.unfriend(uid) } catch (e: SyncException) { toast(e.message ?: "Hata") } }
+    }
 
     // ---- Gym & shop ----
 

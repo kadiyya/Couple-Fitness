@@ -28,10 +28,30 @@ Profil → Yapay Zeka bölümünden sağlayıcı seçilir ve API anahtarı giril
 
 Anahtar yalnızca cihazda (uygulamanın özel dosyasında) saklanır.
 
+## Arkadaş senkronu (Firebase, ücretsiz Spark planı)
+
+Gerçek arkadaşlar Firebase üzerinden eşleşir: herkesin 6 haneli bir **arkadaş kodu** vardır; biri diğerinin kodunu girince ikisi de birbirini görür. Maskot, isim ve son 30 günün tikleri anlık senkronlanır; ekip serisi ve lakaplar gerçek verilerle hesaplanır.
+
+Yalnızca ücretsiz özellikler kullanılır: **Anonim giriş** (hesap/şifre yok) ve **Cloud Firestore**. Cloud Functions gerekmez, bu yüzden kredi kartı gerektiren Blaze planına geçmek gerekmez. Bir arkadaş grubunun kullanımı ücretsiz kotanın çok altında kalır.
+
+Kurulum (bir kez, grubun bir kişisi yapar; herkes aynı projeyi kullanır):
+
+1. [console.firebase.google.com](https://console.firebase.google.com) → **Proje oluştur** (Google Analytics gerekmez).
+2. **Build → Authentication → Get started → Sign-in method → Anonymous → Enable**.
+3. **Build → Firestore Database → Create database** (production mode, size yakın bir bölge). **Rules** sekmesine bu depodaki [`firestore.rules`](firestore.rules) içeriğini yapıştırıp **Publish**.
+4. **Proje ayarları → Uygulama ekle → Android**, paket adı: `com.couplefitness.app`. İndirilen `google-services.json` dosyasının **içeriğini** kopyala.
+5. Uygulamada **Profil → Arkadaş Senkronu** bölümüne yapıştır → **Bağlan**. Aynı içeriği arkadaşlarına da gönder.
+6. **Görevler → Arkadaş ekle → Kodla** ile birbirinizin kodunu girin.
+
+Notlar:
+- `google-services.json` gizli bir anahtar değildir (her Android uygulamasının içinde bulunur); erişimi güvenlik kuralları korur. Kurallar: herkes yalnızca kendi profilini yazabilir, kodlar başkası tarafından çalınamaz, "beni ekledi/sildi" kutusuna yalnızca ilgili kişi yazabilir.
+- Giriş anonim olduğu için uygulama silinip yeniden kurulursa yeni bir kimlik ve kod oluşur; arkadaşların seni yeniden eklemesi gerekir.
+- Senkron açık değilken "Demo" arkadaşlar eklenebilir; bunların ilerlemesi cihazda simüle edilir.
+
 ## Bilinen sınırlamalar
 
-- **Arkadaş senkronu yok:** sunucu olmadığı için arkadaşların görev durumu cihazda simüle edilir (her arkadaş için tarihe göre sabit, gün içinde yavaş yavaş açılan sonuçlar). Gerçek senkron için bir sunucu (ör. Firebase Auth + Firestore) bağlanması gerekir; ilgili yer `domain/Game.kt` içindeki `FriendSim`.
 - Bildirim/hatırlatıcı yok.
+- Puanlar, salon ve sandıklar yalnızca cihazda tutulur (yedekleme yok); senkronlanan sadece arkadaşların gördüğü bilgilerdir.
 
 ## Derleme ve test
 
@@ -45,4 +65,20 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`
 ./gradlew :app:testDebugUnitTest
 ```
 
-Oyun mantığı testleri (`GameTest`) ve Robolectric ile her ekranı gerçek verilerle çizen ekran görüntüsü testleri (`ScreenshotTest`). Görüntüleri yeniden üretmek için `-Proborazzi.test.record=true` ekleyin; çıktılar `docs/screenshots/` altına yazılır.
+Oyun mantığı testleri (`GameTest`), sahte arka uçla iki telefonun arkadaş olup birbirinin tiklerini gördüğü senkron testleri (`SyncTest`) ve Robolectric ile her ekranı gerçek verilerle çizen ekran görüntüsü testleri (`ScreenshotTest`). Görüntüleri yeniden üretmek için `-Proborazzi.test.record=true` ekleyin; çıktılar `docs/screenshots/` altına yazılır.
+
+Gerçek Firebase kodunu yerel emülatöre karşı test etmek için:
+
+```bash
+npx firebase-tools emulators:start --project demo-fitpals --only auth,firestore
+```
+
+```bash
+FIREBASE_EMULATOR=127.0.0.1 ./gradlew :app:testDebugUnitTest --tests '*FirebaseEmulatorTest*'
+```
+
+Güvenlik kurallarının testleri (emülatör açıkken):
+
+```bash
+cd rules-test && npm install && npm test
+```

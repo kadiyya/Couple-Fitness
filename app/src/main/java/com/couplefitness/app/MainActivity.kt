@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.couplefitness.app.data.Store
+import com.couplefitness.app.sync.FirebaseFriendSync
 import com.couplefitness.app.ui.screens.*
 import com.couplefitness.app.ui.theme.Retro
 import com.couplefitness.app.ui.theme.RetroTheme
@@ -29,7 +30,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val file = File(filesDir, "state.json")
         setContent {
-            val model: AppModel = viewModel { AppModel(Store(file)) }
+            val model: AppModel = viewModel {
+                AppModel(Store(file), syncFactory = { cfg -> FirebaseFriendSync(applicationContext, cfg) })
+            }
             RetroTheme { App(model) }
         }
     }

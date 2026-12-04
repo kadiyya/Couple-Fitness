@@ -14,6 +14,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.couplefitness.app.AppModel
+import com.couplefitness.app.SyncStatus
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import com.couplefitness.app.data.*
 import com.couplefitness.app.domain.calcTargets
 import com.couplefitness.app.ui.MascotBox
@@ -108,6 +111,8 @@ fun ProfileScreen(model: AppModel, state: AppState) {
             }
         }
 
+        SyncSection(model, state)
+
         TextButton({ confirmReset = true }) { Text("Tüm verileri sıfırla", color = Retro.red) }
     }
     if (confirmReset) AlertDialog(
@@ -127,4 +132,57 @@ private fun SecretField(label: String, value: String, onChange: (String) -> Unit
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+@Composable
+private fun SyncSection(model: AppModel, state: AppState) {
+    val status by model.syncStatus.collectAsState()
+    var editing by remember { mutableStateOf(state.sync.firebaseConfig.isBlank()) }
+    var json by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
+    PixelPanel(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("ARKADAŞ SENKRONU (Firebase)", fontWeight = FontWeight.Bold)
+            when (val st = status) {
+                is SyncStatus.Online -> {
+                    Text("Bağlı ✔", color = Retro.green)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Arkadaş kodun: ", fontSize = 13.sp)
+                        Text(st.code, color = Retro.gold, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                        TextButton({ clipboard.setText(AnnotatedString(st.code)) }) { Text("Kopyala") }
+                    }
+                    Text("Bu kodu arkadaşlarına gönder; Görevler → Arkadaş ekle → Kodla.", fontSize = 11.sp, color = Retro.dim)
+                }
+                is SyncStatus.Connecting -> Text("Bağlanıyor…", color = Retro.dim)
+                is SyncStatus.Failed -> {
+                    Text(st.message, color = Retro.red, fontSize = 12.sp)
+                    OutlinedButton({ model.startSync() }) { Text("Tekrar dene") }
+                }
+                SyncStatus.Off -> Text("Kapalı. Arkadaşlarınla gerçek zamanlı seri için ücretsiz bir Firebase projesi bağla.", fontSize = 12.sp, color = Retro.dim)
+            }
+            if (editing) {
+                Text(
+                    "1) console.firebase.google.com → proje oluştur (ücretsiz Spark planı)\n" +
+                        "2) Authentication → Anonim girişi aç\n" +
+                        "3) Firestore Database → veritabanı oluştur, kuralları depodaki firestore.rules ile değiştir\n" +
+                        "4) Android uygulaması ekle, paket adı: com.couplefitness.app\n" +
+                        "5) google-services.json içeriğini aşağıya yapıştır",
+                    fontSize = 11.sp, color = Retro.dim,
+                )
+                OutlinedTextField(
+                    json, { json = it }, label = { Text("google-services.json içeriği") },
+                    modifier = Modifier.fillMaxWidth().height(120.dp), textStyle = LocalTextStyle.current.copy(fontSize = 10.sp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button({ model.setFirebaseConfig(json); editing = false; json = "" }, enabled = json.isNotBlank()) { Text("Bağlan") }
+                    if (state.sync.firebaseConfig.isNotBlank()) TextButton({ editing = false }) { Text("Vazgeç") }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton({ editing = true }) { Text("Yapılandırmayı değiştir") }
+                    TextButton({ model.setFirebaseConfig("") ; editing = true }) { Text("Bağlantıyı kes", color = Retro.red) }
+                }
+            }
+        }
+    }
 }

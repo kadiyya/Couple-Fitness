@@ -44,6 +44,7 @@ android {
                     test.systemProperty("robolectric.dependency.dir", it)
                 }
                 test.maxHeapSize = "3g"
+                System.getenv("FIREBASE_EMULATOR")?.let { test.environment("FIREBASE_EMULATOR", it) }
             }
         }
     }
@@ -72,9 +73,14 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.anthropic:anthropic-java:3.16.0")
+    implementation(platform("com.google.firebase:firebase-bom:34.6.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("com.google.firebase:firebase-firestore")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16.1")
+    testImplementation("androidx.test:core:1.7.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("io.github.takahirom.roborazzi:roborazzi:1.52.0")
     testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.52.0")

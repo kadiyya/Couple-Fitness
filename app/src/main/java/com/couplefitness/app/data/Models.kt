@@ -117,8 +117,20 @@ data class Friend(
     val name: String,
     val gender: Gender,
     val look: MascotLook,
-    /** Simulated completion probability until a real backend is wired in. */
+    /** Simulated completion probability; only used for demo friends (no [remoteUid]). */
     val diligence: Double = 0.7,
+    /** Firebase uid of a real friend. Null = local demo friend. */
+    val remoteUid: String? = null,
+    /** Real friend's ticked main tasks by ISO date, mirrored from Firebase. */
+    val remoteDays: Map<String, Set<MainTask>> = emptyMap(),
+)
+
+@Serializable
+data class SyncSettings(
+    /** Content of the Firebase project's google-services.json, pasted by the user. */
+    val firebaseConfig: String = "",
+    val uid: String? = null,
+    val friendCode: String? = null,
 )
 
 @Serializable
@@ -143,6 +155,7 @@ data class AppState(
     val gym: Gym = Gym(),
     val friends: List<Friend> = emptyList(),
     val ai: AiSettings = AiSettings(),
+    val sync: SyncSettings = SyncSettings(),
     val nextId: Long = 1,
     /** Personal 3-day block counter: date of the last day a streak chest was paid. */
     val lastStreakChestDate: String? = null,

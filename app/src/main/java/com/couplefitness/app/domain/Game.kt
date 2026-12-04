@@ -83,7 +83,7 @@ fun AppState.personalStreak(today: LocalDate) = streakEnding(today) { day(it).qu
 fun AppState.groupStreak(today: LocalDate, now: LocalDateTime): Int {
     if (friends.isEmpty()) return 0
     return streakEnding(today) { d ->
-        day(d).qualifies() && friends.all { FriendSim.mainDone(it, d, now).size >= Rules.MIN_TASKS_FOR_STREAK }
+        day(d).qualifies() && friends.all { friendDone(it, d, now).size >= Rules.MIN_TASKS_FOR_STREAK }
     }
 }
 
@@ -317,10 +317,46 @@ object Game {
     }
 
     fun removeFriend(s: AppState, id: Long) = s.copy(friends = s.friends.filterNot { it.id == id })
+
+    /** Adds or refreshes real (synced) friends; unknown uids become new friends. */
+    fun mergeRemoteFriends(s: AppState, remote: List<RemoteUser>): AppState {
+        var st = s
+        for (r in remote) {
+            if (r.uid == s.sync.uid) continue
+            val existing = st.friends.firstOrNull { it.remoteUid == r.uid }
+            st = if (existing != null) {
+                st.copy(friends = st.friends.map {
+                    if (it.remoteUid == r.uid) it.copy(name = r.name, gender = r.gender, look = r.look, remoteDays = r.days) else it
+                })
+            } else {
+                st.copy(friends = st.friends + Friend(st.nextId, r.name, r.gender, r.look, remoteUid = r.uid, remoteDays = r.days), nextId = st.nextId + 1)
+            }
+        }
+        return st
+    }
+
+    /** The last [days] days of my ticked main tasks, as published to friends. */
+    fun recentDays(s: AppState, today: LocalDate, days: Int = 30): Map<String, Set<MainTask>> =
+        (0 until days).map { today.minusDays(it.toLong()) }
+            .mapNotNull { d -> s.days[d.key()]?.mainDone?.takeIf { it.isNotEmpty() }?.let { d.key() to it } }
+            .toMap()
 }
 
+/** A friend's profile and recent days as stored in the cloud. */
+data class RemoteUser(
+    val uid: String,
+    val name: String,
+    val gender: Gender,
+    val look: MascotLook,
+    val days: Map<String, Set<MainTask>>,
+)
+
+/** Real friends report their own ticks; demo friends are simulated. */
+fun friendDone(f: Friend, date: LocalDate, now: LocalDateTime): Set<MainTask> =
+    if (f.remoteUid != null) f.remoteDays[date.key()].orEmpty() else FriendSim.mainDone(f, date, now)
+
 /**
- * Stand-in for friend sync. Without a backend we cannot read a friend's real check-ins,
+ * Stand-in for friend sync (demo friends). Without a backend we cannot read a friend's real check-ins,
  * so their day is simulated deterministically from (friend, date). Today's tasks "appear"
  * through the day so their mascot changes like a real friend's would.
  */

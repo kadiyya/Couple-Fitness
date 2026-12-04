@@ -205,4 +205,46 @@ class ScreenshotTest {
         rule.waitForIdle()
         rule.onRoot().captureRoboImage("../docs/screenshots/00_mascot_states.png")
     }
+
+    @Test fun friend_sync_screens() {
+        val b = FakeBackend()
+        // A real friend already on the backend
+        val friend = AppModel(null, AppState(profile = richState().profile!!.copy(name = "Yağmur", gender = Gender.FEMALE, look = MascotLook(0, 3, 1, 5)),
+            sync = SyncSettings(firebaseConfig = "{fake}")), clock = { now }, syncFactory = { FakeSync(b, "u-y", Random(2)) })
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS)
+        friend.toggleMain(MainTask.FITNESS); friend.toggleMain(MainTask.WATER); friend.toggleMain(MainTask.SLEEP)
+        val friendCode = (friend.syncStatus.value as SyncStatus.Online).code
+
+        val base = richState().let { it.copy(friends = emptyList(), sync = SyncSettings(firebaseConfig = "{fake}")) }
+        val m = AppModel(null, base, clock = { now }, rnd = Random(1), aiFactory = { FakeAi() }, syncFactory = { FakeSync(b, "u-g", Random(1)) })
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue(m.syncStatus.value.toString(), m.syncStatus.value is SyncStatus.Online)
+        show(m)
+        // A text field inside a dialog never lets Robolectric go idle (cursor blink), so drive the clock by hand.
+        rule.mainClock.autoAdvance = false
+        fun step() = repeat(10) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(16, java.util.concurrent.TimeUnit.MILLISECONDS)
+            rule.mainClock.advanceTimeByFrame()
+        }
+        rule.onNodeWithText("Arkadaş ekle").performClick()
+        step()
+        rule.onRoot(useUnmergedTree = true).captureRoboImage("../docs/screenshots/14_add_friend_code.png")
+        rule.onNodeWithTag("friendCodeInput").performTextInput(friendCode)
+        step()
+        rule.onRoot(useUnmergedTree = true).captureRoboImage("../docs/screenshots/14_add_friend_code.png")
+        rule.onNodeWithText("Ekle").performClick()
+        repeat(6) { step() }
+        rule.mainClock.autoAdvance = true
+        assertEquals(listOf("Yağmur"), m.state.value.friends.map { it.name })
+        assertEquals(3, friendDone(m.state.value.friends.single(), today, now).size)
+        rule.onNodeWithText("Yağmur").assertExists()
+        rule.onRoot().captureRoboImage("../docs/screenshots/15_home_real_friend.png")
+    }
+
+    @Test fun profile_sync_section() {
+        show(model(richState()), Tab.PROFILE)
+        rule.onNodeWithText("Tüm verileri sıfırla").performScrollTo()
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("../docs/screenshots/16_profile_sync.png")
+    }
 }

@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.couplefitness.app.AppModel
 import com.couplefitness.app.MealChat
+import com.couplefitness.app.SyncStatus
+import com.couplefitness.app.sync.FriendCodes
 import com.couplefitness.app.data.*
 import com.couplefitness.app.domain.*
 import com.couplefitness.app.ui.MascotBox
@@ -78,14 +80,14 @@ fun HomeScreen(model: AppModel, state: AppState, chat: MealChat, initialPage: In
                 MascotBox(profile.look, curse, moodFor(day.mainDone.size), displayName(profile.name, curse), 96.dp, highlight = true, badge = "${day.mainDone.size}/4")
             }
             items(state.friends, key = { it.id }) { f ->
-                val done = FriendSim.mainDone(f, today, now)
+                val done = friendDone(f, today, now)
                 val curse = curseFor(done, today, now, profile.nicknameHour)
                 MascotBox(f.look, curse, moodFor(done.size), displayName(f.name, curse), 96.dp, badge = "${done.size}/4") { friendDetail = f }
             }
             item {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.clickable { addFriend = true }, horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
-                        Modifier.size(96.dp).border(3.dp, Retro.red.copy(alpha = 0.5f)).clickable { addFriend = true },
+                        Modifier.size(96.dp).border(3.dp, Retro.red.copy(alpha = 0.5f)),
                         contentAlignment = Alignment.Center,
                     ) { Icon(Icons.Default.Add, "Arkadaş ekle", tint = Retro.dim, modifier = Modifier.size(36.dp)) }
                     Text("Arkadaş ekle", style = MaterialTheme.typography.labelMedium, color = Retro.dim)
@@ -117,9 +119,9 @@ fun HomeScreen(model: AppModel, state: AppState, chat: MealChat, initialPage: In
     }
 
     if (showSheet) MealSheet(model, chat, profile, day) { showSheet = false }
-    if (addFriend) AddFriendDialog({ addFriend = false }) { n, g -> model.addFriend(n, g); addFriend = false }
+    if (addFriend) AddFriendDialog(model, { addFriend = false }) { n, g -> model.addFriend(n, g); addFriend = false }
     friendDetail?.let { f ->
-        val done = FriendSim.mainDone(f, today, now)
+        val done = friendDone(f, today, now)
         AlertDialog(
             onDismissRequest = { friendDetail = null },
             title = { Text(f.name) },
@@ -128,7 +130,8 @@ fun HomeScreen(model: AppModel, state: AppState, chat: MealChat, initialPage: In
                     MainTask.entries.forEach { t -> Text((if (t in done) "✅ " else "⬜ ") + mainTaskTitle(t, f.gender)) }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Not: Arkadaş verileri şimdilik cihazda simüle ediliyor. Gerçek senkron için bir sunucu (ör. Firebase) bağlanmalı.",
+                        if (f.remoteUid != null) "Gerçek arkadaş · Firebase ile senkron"
+                        else "Demo arkadaş: ilerlemesi cihazda simüle ediliyor.",
                         style = MaterialTheme.typography.bodySmall, color = Retro.dim,
                     )
                 }
@@ -230,7 +233,12 @@ private fun AddSideQuestDialog(onDismiss: () -> Unit, onAdd: (String, Int) -> Un
 }
 
 @Composable
-private fun AddFriendDialog(onDismiss: () -> Unit, onAdd: (String, Gender) -> Unit) {
+private fun AddFriendDialog(model: AppModel, onDismiss: () -> Unit, onAddDemo: (String, Gender) -> Unit) {
+    val status by model.syncStatus.collectAsState()
+    val online = status as? SyncStatus.Online
+    var demo by remember { mutableStateOf(online == null) }
+    var code by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var gender by remember { mutableStateOf(Gender.MALE) }
     AlertDialog(
@@ -238,15 +246,47 @@ private fun AddFriendDialog(onDismiss: () -> Unit, onAdd: (String, Gender) -> Un
         title = { Text("Arkadaş ekle") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it.take(16) }, label = { Text("İsim") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(gender == Gender.MALE, { gender = Gender.MALE }, { Text("Erkek") })
-                    FilterChip(gender == Gender.FEMALE, { gender = Gender.FEMALE }, { Text("Kadın") })
+                    FilterChip(!demo, { demo = false }, { Text("Kodla (gerçek)") })
+                    FilterChip(demo, { demo = true }, { Text("Demo") })
                 }
-                Text("Birlikte her gün en az 2 görev yaparsanız ekip seriniz büyür ve daha iyi sandıklar çıkar.", style = MaterialTheme.typography.bodySmall, color = Retro.dim)
+                if (!demo) {
+                    if (online == null) {
+                        Text(
+                            when (status) {
+                                is SyncStatus.Connecting -> "Firebase'e bağlanılıyor…"
+                                is SyncStatus.Failed -> "Senkron hatası: ${(status as SyncStatus.Failed).message}"
+                                else -> "Gerçek arkadaş eklemek için önce Profil → Arkadaş Senkronu bölümünden Firebase'i bağla."
+                            },
+                            color = Retro.dim, style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        Text("Senin kodun:", style = MaterialTheme.typography.bodySmall, color = Retro.dim)
+                        Text(online.code, style = MaterialTheme.typography.headlineSmall, color = Retro.gold, modifier = Modifier.testTag("myCode"))
+                        OutlinedTextField(
+                            code, { code = FriendCodes.normalize(it).take(6) },
+                            label = { Text("Arkadaşının kodu") }, singleLine = true, modifier = Modifier.testTag("friendCodeInput"),
+                        )
+                        Text("Biri senin kodunu girince ikiniz de birbirinizi görürsünüz.", style = MaterialTheme.typography.bodySmall, color = Retro.dim)
+                        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    OutlinedTextField(name, { name = it.take(16) }, label = { Text("İsim") }, singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(gender == Gender.MALE, { gender = Gender.MALE }, { Text("Erkek") })
+                        FilterChip(gender == Gender.FEMALE, { gender = Gender.FEMALE }, { Text("Kadın") })
+                    }
+                    Text("Demo arkadaşın ilerlemesi cihazda simüle edilir; denemek için.", style = MaterialTheme.typography.bodySmall, color = Retro.dim)
+                }
             }
         },
-        confirmButton = { TextButton({ onAdd(name, gender) }, enabled = name.isNotBlank()) { Text("Ekle") } },
+        confirmButton = {
+            if (demo) TextButton({ onAddDemo(name, gender) }, enabled = name.isNotBlank()) { Text("Ekle") }
+            else TextButton(
+                { busy = true; model.addFriendByCode(code) { ok -> busy = false; if (ok) onDismiss() } },
+                enabled = online != null && code.length == 6 && !busy,
+            ) { Text("Ekle") }
+        },
         dismissButton = { TextButton(onDismiss) { Text("Vazgeç") } },
     )
 }
