@@ -1,0 +1,208 @@
+package com.couplefitness.app
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import com.couplefitness.app.ai.AiReply
+import com.couplefitness.app.ai.ChatMsg
+import com.couplefitness.app.ai.FoodItem
+import com.couplefitness.app.ai.MealAi
+import com.couplefitness.app.data.*
+import com.couplefitness.app.domain.*
+import com.couplefitness.app.ui.theme.LocalAnimate
+import com.couplefitness.app.ui.theme.RetroTheme
+import com.github.takahirom.roborazzi.captureRoboImage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.time.LocalDate
+import java.time.LocalDateTime
+import kotlin.random.Random
+
+/** Renders each screen with realistic data and saves a PNG under app/build/outputs/roborazzi. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp-xxhdpi")
+class ScreenshotTest {
+    @get:Rule val rule = createComposeRule()
+
+    private val now = LocalDateTime.of(2026, 12, 4, 21, 30)
+    private val today = now.toLocalDate()
+
+    /** A fake AI that asks one question, then answers. */
+    private class FakeAi : MealAi {
+        override suspend fun ask(history: List<ChatMsg>): AiReply =
+            if (history.count { it.fromUser } < 2) AiReply.Question("Menemen kaç yumurtalıydı, yağ mı tereyağı mı kullandın?")
+            else AiReply.Result(
+                listOf(FoodItem("Menemen", "2 yumurta, 1 yk tereyağı", 290, 15, 9, 22), FoodItem("Ekmek", "1 dilim", 80, 3, 15, 1)),
+                "Orta boy domates ve biber varsaydım.",
+            )
+    }
+
+    private fun richState(): AppState {
+        val t = calcTargets(Gender.MALE, 31, 182, 92.0, ActivityLevel.MODERATE, Goal.LOSE)
+        var s = AppState(
+            profile = Profile("Gürhan", Gender.MALE, 31, 182, 92.0, ActivityLevel.MODERATE, Goal.LOSE, t.kcal, t.protein, t.carbs, t.fat, MascotLook(1, 0, 2, 1)),
+            points = 2350,
+        )
+        val r = Random(7)
+        // Three weeks of history
+        for (i in 20 downTo 1) {
+            val d = today.minusDays(i.toLong())
+            val tasks = MainTask.entries.filter { r.nextDouble() < if (i < 6) 0.9 else 0.55 }
+            tasks.forEach { s = Game.toggleMain(s, d, it, d.atTime(20, 0)).state }
+            s = Game.addMeal(s, d, Meal(0, "Gün", (t.kcal * (0.85 + r.nextDouble() * 0.3)).toInt(), t.protein, t.carbs, t.fat))
+        }
+        s = Game.settlePastDays(s, today).state
+        s = Game.toggleMain(s, today, MainTask.WATER, now).state // only 1 task → nickname after 20:00
+        s = Game.addSideQuest(s, "Yoga yap", 3)
+        s = Game.addSideQuest(s, "20 sayfa kitap oku", 7)
+        s = Game.addSideQuest(s, "10.000 adım", 4)
+        s = Game.toggleSide(s, today, s.sideQuests[0].id).state
+        s = Game.addFriend(s, "Yağmur", Gender.FEMALE, Random(3))
+        s = Game.addFriend(s, "Deniz", Gender.MALE, Random(11))
+        s = Game.addFriend(s, "Ece", Gender.FEMALE, Random(5))
+        s = Game.addMeal(s, today, Meal(0, "Yulaf, muz", 420, 18, 70, 9, "Kahvaltı"))
+        s = Game.addMeal(s, today, Meal(0, "Tavuk pilav", 650, 45, 80, 15, "Öğle"))
+        // Gym content
+        s = s.copy(points = 99999)
+        s = Game.upgradeGym(s).state
+        listOf("treadmill", "bench", "squat_rack", "dumbbell", "kettlebell", "plant", "punching_bag", "yoga_mat", "water_cooler", "mirror", "bike", "trophy")
+            .forEach { s = Game.buyItem(s, it).state }
+        val pos = listOf(0 to 0, 3 to 0, 6 to 0, 0 to 2, 1 to 2, 9 to 0, 9 to 3, 3 to 3, 8 to 0, 5 to 1, 0 to 4, 6 to 4)
+        s.gym.items.forEachIndexed { i, it -> if (i < pos.size - 1) s = Game.place(s, it.uid, pos[i].first, pos[i].second) }
+        listOf("paraglider", "wingsuit", "snowboard", "downhill_bike").forEach { id ->
+            s = s.copy(gym = s.gym.copy(items = s.gym.items + OwnedItem(s.nextId, id)), nextId = s.nextId + 1)
+        }
+        return s.copy(points = 2350, chests = listOf(ChestTier.BRONZE, ChestTier.SILVER, ChestTier.SILVER, ChestTier.GOLD))
+    }
+
+    private fun model(s: AppState?) = AppModel(null, s ?: AppState(), clock = { now }, rnd = Random(1), aiFactory = { FakeAi() })
+
+    private fun show(m: AppModel, tab: Tab = Tab.HOME) {
+        rule.setContent {
+            CompositionLocalProvider(LocalAnimate provides false) { RetroTheme { App(m, tab) } }
+        }
+        rule.waitForIdle()
+    }
+
+    @Test fun onboarding() {
+        show(model(null))
+        rule.onNodeWithText("Adın").performTextInput("Yağmur")
+        rule.onNodeWithText("Yaş").performTextInput("28")
+        rule.onNodeWithText("Boy (cm)").performTextInput("165")
+        rule.onNodeWithText("Kilo (kg)").performTextInput("60")
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("../docs/screenshots/01_onboarding.png")
+        rule.onNodeWithText("BAŞLA!").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("FIT PALS").assertExists()
+        rule.onRoot().captureRoboImage("../docs/screenshots/02_home_new_user.png")
+    }
+
+    @Test fun home_with_friends_and_nickname() {
+        val m = model(richState())
+        show(m)
+        // 21:30 with only 1 task done → one of the nicknames is shown
+        val nick = Curse.entries.map { "${it.adjective} Gürhan" }
+        assertTrue(nick.any { rule.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty() })
+        rule.onRoot().captureRoboImage("../docs/screenshots/03_home.png")
+        // Tick two tasks → nickname disappears, points go up
+        val before = m.state.value.points
+        rule.onNodeWithTag("task_FITNESS").performClick()
+        rule.onNodeWithTag("task_SLEEP").performClick()
+        rule.waitForIdle()
+        assertEquals(before + 200, m.state.value.points)
+        rule.onNodeWithText("Gürhan").assertExists()
+        rule.onRoot().captureRoboImage("../docs/screenshots/04_home_after_ticks.png")
+        rule.onNodeWithTag("task_SUGAR").performClick()
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("../docs/screenshots/05_home_all_done.png")
+    }
+
+    @Test fun side_quests_page() {
+        val m = model(richState())
+        show(m)
+        rule.onNodeWithText("YAN GÖREVLER").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Yoga yap").assertExists()
+        rule.onRoot().captureRoboImage("../docs/screenshots/06_side_quests.png")
+    }
+
+    @Test fun meal_chat_flow() {
+        val m = model(richState())
+        show(m)
+        rule.onNodeWithTag("mealInput").performTextInput("menemen ve ekmek")
+        rule.onNodeWithContentDescription("Gönder").performClick()
+        rule.waitUntil(5000) { m.chat.value.messages.size == 2 }
+        rule.waitForIdle()
+        rule.onRoot(useUnmergedTree = true).captureRoboImage("../docs/screenshots/07_meal_question.png")
+        m.sendMealMessage("2 yumurta, tereyağı")
+        rule.waitUntil(5000) { m.chat.value.result != null }
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("../docs/screenshots/08_meal_result.png")
+        val kcalBefore = m.state.value.day(today).totals().kcal
+        rule.onNodeWithText("Akşam").performClick()
+        rule.waitForIdle()
+        assertEquals(kcalBefore + 370, m.state.value.day(today).totals().kcal)
+    }
+
+    @Test fun calendar() {
+        show(model(richState()), Tab.CALENDAR)
+        rule.onRoot().captureRoboImage("../docs/screenshots/09_calendar.png")
+    }
+
+    @Test fun gym() {
+        val m = model(richState())
+        show(m, Tab.GYM)
+        rule.onRoot().captureRoboImage("../docs/screenshots/10_gym.png")
+        val stored = m.state.value.gym.items.count { it.x == null }
+        rule.onNodeWithText("Bronz x1").performClick()
+        // The dialog waits ~1s (shake animation) on the main looper; advance Robolectric's clock.
+        repeat(20) { if (m.state.value.chests.size > 3) { rule.mainClock.advanceTimeBy(100); org.robolectric.shadows.ShadowLooper.idleMainLooper(100, java.util.concurrent.TimeUnit.MILLISECONDS); rule.waitForIdle() } }
+        rule.waitForIdle()
+        rule.onRoot(useUnmergedTree = true).captureRoboImage("../docs/screenshots/11_chest_open.png")
+        assertEquals(stored + 1, m.state.value.gym.items.count { it.x == null })
+        assertTrue(m.state.value.chests.size == 3)
+    }
+
+    @Test fun shop_and_profile() {
+        show(model(richState()), Tab.SHOP)
+        rule.onRoot().captureRoboImage("../docs/screenshots/12_shop.png")
+    }
+
+    @Test fun profile() {
+        show(model(richState()), Tab.PROFILE)
+        rule.onRoot().captureRoboImage("../docs/screenshots/13_profile.png")
+    }
+
+    @Test fun mascot_states() {
+        rule.setContent {
+            CompositionLocalProvider(LocalAnimate provides false) {
+                RetroTheme {
+                    androidx.compose.material3.Surface(color = com.couplefitness.app.ui.theme.Retro.bg) {
+                        androidx.compose.foundation.layout.FlowRow(
+                            androidx.compose.ui.Modifier.padding(8.dp),
+                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                        ) {
+                            val look = MascotLook(1, 1, 0, 0)
+                            com.couplefitness.app.ui.MascotBox(look, null, 0, "0-1 görev", 110.dp)
+                            com.couplefitness.app.ui.MascotBox(look, null, 1, "2-3 görev", 110.dp)
+                            com.couplefitness.app.ui.MascotBox(look, null, 2, "4/4 görev", 110.dp)
+                            Curse.entries.forEach { c -> com.couplefitness.app.ui.MascotBox(look, c, 0, displayName("Gürhan", c), 110.dp) }
+                        }
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("../docs/screenshots/00_mascot_states.png")
+    }
+}

@@ -1,0 +1,149 @@
+package com.couplefitness.app.data
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class Gender { MALE, FEMALE }
+
+@Serializable
+enum class ActivityLevel(val factor: Double, val label: String) {
+    SEDENTARY(1.2, "Hareketsiz"),
+    LIGHT(1.375, "Az hareketli"),
+    MODERATE(1.55, "Orta"),
+    ACTIVE(1.725, "Çok hareketli"),
+}
+
+@Serializable
+enum class Goal(val kcalDelta: Int, val label: String) {
+    LOSE(-450, "Kilo vermek"),
+    MAINTAIN(0, "Korumak"),
+    GAIN(300, "Kilo almak"),
+}
+
+/** Mascot look. Every field indexes a palette in [com.couplefitness.app.ui.pixel.MascotPalette]. */
+@Serializable
+data class MascotLook(
+    val skin: Int = 1,
+    val hair: Int = 0,
+    val hairStyle: Int = 0,
+    val shirt: Int = 0,
+)
+
+@Serializable
+data class Profile(
+    val name: String,
+    val gender: Gender,
+    val age: Int,
+    val heightCm: Int,
+    val weightKg: Double,
+    val activity: ActivityLevel = ActivityLevel.MODERATE,
+    val goal: Goal = Goal.MAINTAIN,
+    val calorieTarget: Int,
+    val proteinTarget: Int,
+    val carbTarget: Int,
+    val fatTarget: Int,
+    val look: MascotLook = MascotLook(),
+    /** After this hour, a player who has done fewer than 2 main tasks gets a nickname. */
+    val nicknameHour: Int = 20,
+)
+
+/** The four daily main tasks. */
+@Serializable
+enum class MainTask { FITNESS, WATER, SLEEP, SUGAR }
+
+@Serializable
+data class SideQuest(
+    val id: Long,
+    val title: String,
+    /** Required completions per week (1..7). 7 = every day. */
+    val timesPerWeek: Int,
+)
+
+@Serializable
+data class Meal(
+    val id: Long,
+    val name: String,
+    val kcal: Int,
+    val protein: Int,
+    val carbs: Int,
+    val fat: Int,
+    val type: String = "Öğün",
+)
+
+@Serializable
+data class DayLog(
+    val date: String, // ISO yyyy-MM-dd
+    val mainDone: Set<MainTask> = emptySet(),
+    val sideDone: Set<Long> = emptySet(),
+    val meals: List<Meal> = emptyList(),
+    /** True once the +20 calorie/macro bonus was paid for this day. */
+    val nutritionBonusPaid: Boolean = false,
+    /** Chest tier earned this day, if any (for calendar). */
+    val chestEarned: ChestTier? = null,
+)
+
+@Serializable
+enum class ChestTier(val label: String, val price: Int) {
+    BRONZE("Bronz Sandık", 400),
+    SILVER("Gümüş Sandık", 900),
+    GOLD("Altın Sandık", 1800),
+}
+
+@Serializable
+enum class Rarity(val label: String) { COMMON("Sıradan"), RARE("Nadir"), EPIC("Epik"), EXTREME("Ekstrem") }
+
+@Serializable
+data class OwnedItem(
+    val uid: Long,
+    val itemId: String,
+    /** Grid position in the gym; null = in storage. Extreme items use showcase slots instead. */
+    val x: Int? = null,
+    val y: Int? = null,
+)
+
+@Serializable
+data class Gym(
+    val level: Int = 0,
+    val wallColor: Int = 0,
+    val floorColor: Int = 0,
+    val ownedWallColors: Set<Int> = setOf(0),
+    val ownedFloorColors: Set<Int> = setOf(0),
+    val items: List<OwnedItem> = emptyList(),
+)
+
+@Serializable
+data class Friend(
+    val id: Long,
+    val name: String,
+    val gender: Gender,
+    val look: MascotLook,
+    /** Simulated completion probability until a real backend is wired in. */
+    val diligence: Double = 0.7,
+)
+
+@Serializable
+enum class AiProvider { CLAUDE, GEMINI }
+
+@Serializable
+data class AiSettings(
+    val provider: AiProvider = AiProvider.CLAUDE,
+    val claudeKey: String = "",
+    val geminiKey: String = "",
+    val claudeModel: String = "claude-opus-5-5",
+    val geminiModel: String = "gemini-2.5-flash",
+)
+
+@Serializable
+data class AppState(
+    val profile: Profile? = null,
+    val points: Int = 0,
+    val days: Map<String, DayLog> = emptyMap(),
+    val sideQuests: List<SideQuest> = emptyList(),
+    val chests: List<ChestTier> = emptyList(),
+    val gym: Gym = Gym(),
+    val friends: List<Friend> = emptyList(),
+    val ai: AiSettings = AiSettings(),
+    val nextId: Long = 1,
+    /** Personal 3-day block counter: date of the last day a streak chest was paid. */
+    val lastStreakChestDate: String? = null,
+)

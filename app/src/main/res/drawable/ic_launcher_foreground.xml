@@ -1,0 +1,8 @@
+<!-- Pixel dumbbell on a 108x108 canvas (safe zone 66dp in the middle). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="27" android:viewportHeight="27">
+    <path android:fillColor="#FFB703" android:pathData="M7,10h3v7h-3z M17,10h3v7h-3z" />
+    <path android:fillColor="#E63946" android:pathData="M5,11h2v5h-2z M20,11h2v5h-2z" />
+    <path android:fillColor="#F2E9E4" android:pathData="M10,12.5h7v2h-7z" />
+    <path android:fillColor="#2EC4B6" android:pathData="M12,7h1v1h-1z M14,7h1v1h-1z M11,6h1v1h-1z M15,6h1v1h-1z M13,8h1v1h-1z" />
+</vector>
