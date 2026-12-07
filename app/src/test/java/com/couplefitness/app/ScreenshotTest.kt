@@ -39,7 +39,11 @@ class ScreenshotTest {
     /** A fake AI that asks one question, then answers. */
     private class FakeAi : MealAi {
         override suspend fun ask(history: List<ChatMsg>): AiReply =
-            if (history.count { it.fromUser } < 2) AiReply.Question("Menemen kaç yumurtalıydı, yağ mı tereyağı mı kullandın?")
+            if (history.last().image != null) AiReply.Result(
+                listOf(FoodItem("Izgara köfte", "6 adet", 380, 30, 4, 27), FoodItem("Pilav", "1 kepçe", 210, 4, 44, 3), FoodItem("Çoban salata", "1 kase", 60, 2, 9, 2)),
+                "Fotoğraftaki tabağa göre orta porsiyon varsaydım.",
+            )
+            else if (history.count { it.fromUser } < 2) AiReply.Question("Menemen kaç yumurtalıydı, yağ mı tereyağı mı kullandın?")
             else AiReply.Result(
                 listOf(FoodItem("Menemen", "2 yumurta, 1 yk tereyağı", 290, 15, 9, 22), FoodItem("Ekmek", "1 dilim", 80, 3, 15, 1)),
                 "Orta boy domates ve biber varsaydım.",
@@ -81,10 +85,12 @@ class ScreenshotTest {
         listOf("paraglider", "wingsuit", "snowboard", "downhill_bike").forEach { id ->
             s = s.copy(gym = s.gym.copy(items = s.gym.items + OwnedItem(s.nextId, id)), nextId = s.nextId + 1)
         }
+        // Badges already earned by this history (so no "new badge" snackbar covers the screen).
+        s = Badges.check(s, now).state
         return s.copy(points = 2350, chests = listOf(ChestTier.BRONZE, ChestTier.SILVER, ChestTier.SILVER, ChestTier.GOLD))
     }
 
-    private fun model(s: AppState?) = AppModel(null, s ?: AppState(), clock = { now }, rnd = Random(1), aiFactory = { FakeAi() })
+    private fun model(s: AppState?) = AppModel(null, s ?: AppState(), clock = { now }, rnd = Random(1), aiFactory = { _, _ -> FakeAi() })
 
     private fun show(m: AppModel, tab: Tab = Tab.HOME) {
         rule.setContent {
@@ -197,6 +203,10 @@ class ScreenshotTest {
                             com.couplefitness.app.ui.MascotBox(look, null, 1, "2-3 görev", 110.dp)
                             com.couplefitness.app.ui.MascotBox(look, null, 2, "4/4 görev", 110.dp)
                             Curse.entries.forEach { c -> com.couplefitness.app.ui.MascotBox(look, c, 0, displayName("Gürhan", c), 110.dp) }
+                            Cosmetics.all.forEach { c ->
+                                val l = if (c.slot == Cosmetics.Slot.HAT) look.copy(hat = c.index) else look.copy(glasses = c.index)
+                                com.couplefitness.app.ui.MascotBox(l, null, 1, c.name, 110.dp)
+                            }
                         }
                     }
                 }
@@ -216,7 +226,7 @@ class ScreenshotTest {
         val friendCode = (friend.syncStatus.value as SyncStatus.Online).code
 
         val base = richState().let { it.copy(friends = emptyList(), sync = SyncSettings(firebaseConfig = "{fake}")) }
-        val m = AppModel(null, base, clock = { now }, rnd = Random(1), aiFactory = { FakeAi() }, syncFactory = { FakeSync(b, "u-g", Random(1)) })
+        val m = AppModel(null, base, clock = { now }, rnd = Random(1), aiFactory = { _, _ -> FakeAi() }, syncFactory = { FakeSync(b, "u-g", Random(1)) })
         org.robolectric.shadows.ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS)
         assertTrue(m.syncStatus.value.toString(), m.syncStatus.value is SyncStatus.Online)
         show(m)
@@ -246,5 +256,107 @@ class ScreenshotTest {
         rule.onNodeWithText("Tüm verileri sıfırla").performScrollTo()
         rule.waitForIdle()
         rule.onRoot().captureRoboImage("../docs/screenshots/16_profile_sync.png")
+    }
+
+    /** A fake meal photo: a plate with köfte, rice and salad. */
+    private fun platePhoto(): ByteArray {
+        val bmp = android.graphics.Bitmap.createBitmap(320, 220, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp)
+        val p = android.graphics.Paint().apply { isAntiAlias = true }
+        c.drawColor(0xFF8D6E63.toInt())
+        p.color = 0xFFF5F5F5.toInt(); c.drawCircle(160f, 110f, 100f, p)
+        p.color = 0xFFFFF8E1.toInt(); c.drawCircle(120f, 120f, 45f, p)
+        p.color = 0xFF6D4C41.toInt(); listOf(170f to 80f, 200f to 95f, 185f to 125f, 215f to 135f, 160f to 150f, 200f to 160f).forEach { (x, y) -> c.drawCircle(x, y, 14f, p) }
+        p.color = 0xFFE53935.toInt(); c.drawCircle(140f, 60f, 10f, p)
+        p.color = 0xFF43A047.toInt(); c.drawCircle(115f, 70f, 9f, p)
+        return java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+    }
+
+    private class FakeHealth(val day: HealthDay) : com.couplefitness.app.health.HealthSource {
+        override fun available() = true
+        override suspend fun hasPermissions() = true
+        override suspend fun read(date: LocalDate) = if (date == LocalDate.of(2026, 12, 4)) day else HealthDay()
+    }
+
+    @Test fun photo_meal_and_quick_add() {
+        var st = richState()
+        st = Game.toggleFavorite(st, Meal(0, "Yulaf, muz", 420, 18, 70, 9))
+        val m = model(st)
+        show(m)
+        m.sendMealPhoto(platePhoto())
+        rule.waitUntil(5000) { m.chat.value.result != null }
+        rule.onNodeWithText("Öğle", substring = false).assertDoesNotExist() // sheet not open yet
+        rule.onNodeWithText("🍽", substring = true).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Izgara köfte", substring = true).assertExists()
+        rule.onRoot(useUnmergedTree = true).captureRoboImage("../docs/screenshots/17_photo_meal.png")
+        val before = m.state.value.day(today).meals.size
+        rule.onNodeWithText("★ Yulaf, muz · 420").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(before + 1, m.state.value.day(today).meals.size)
+        rule.onRoot(useUnmergedTree = true).captureRoboImage("../docs/screenshots/18_quick_add.png")
+    }
+
+    @Test fun friend_reactions_and_gym_visit() {
+        val m = model(richState())
+        show(m)
+        rule.onNodeWithText("Yağmur", substring = true).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("poke_💪").performClick()
+        rule.onRoot(useUnmergedTree = true).captureRoboImage("../docs/screenshots/19_friend_detail.png")
+        rule.onNodeWithText("🏋 Salonunu ziyaret et").performClick()
+        rule.waitForIdle()
+        rule.onRoot(useUnmergedTree = true).captureRoboImage("../docs/screenshots/20_friend_gym.png")
+        rule.onNodeWithText("Kapat").performClick()
+        // The demo friend answers with a reaction bubble a moment later.
+        rule.mainClock.advanceTimeBy(3000)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(3, java.util.concurrent.TimeUnit.SECONDS)
+        rule.waitForIdle()
+        val yagmur = m.state.value.friends.first { it.name == "Yağmur" }
+        assertTrue(m.bubbles.value.containsKey(yagmur.id))
+        rule.onRoot().captureRoboImage("../docs/screenshots/21_reaction_bubble.png")
+    }
+
+    @Test fun leaderboard() {
+        show(model(richState()), Tab.CALENDAR)
+        rule.onNodeWithTag("leaderboard").performScrollTo()
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("../docs/screenshots/22_leaderboard.png")
+    }
+
+    @Test fun health_verified_tasks_and_cosmetics() {
+        var st = richState().copy(points = 5000)
+        st = Game.buyCosmetic(st, "hat:5").state
+        st = Game.buyCosmetic(st, "glasses:1").state
+        st = st.copy(healthConnect = true)
+        val m = AppModel(null, st, clock = { now }, rnd = Random(1), aiFactory = { _, _ -> FakeAi() },
+            health = FakeHealth(HealthDay(sleepMinutes = 492, exerciseMinutes = 41, steps = 10_450, waterMl = 1500)))
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
+        show(m)
+        rule.waitForIdle()
+        assertEquals(setOf(MainTask.SLEEP, MainTask.FITNESS), m.state.value.day(today).verified)
+        rule.onAllNodesWithText("✓ Health Connect ile doğrulandı").assertCountEquals(2)
+        rule.onRoot().captureRoboImage("../docs/screenshots/23_home_verified.png")
+    }
+
+    @Test fun profile_badges_google_health() {
+        val m = AppModel(null, richState(), clock = { now }, rnd = Random(1), aiFactory = { _, _ -> FakeAi() },
+            health = FakeHealth(HealthDay()))
+        show(m, Tab.PROFILE)
+        rule.onNodeWithTag("badges").performScrollTo()
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("../docs/screenshots/24_profile_badges.png")
+        rule.onNodeWithText("Health Connect'i bağla").performScrollTo()
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("../docs/screenshots/25_profile_google_health.png")
+    }
+
+    @Test fun shop_cosmetics() {
+        val m = model(richState())
+        show(m, Tab.SHOP)
+        rule.onNodeWithTag("cosmetic_hat:4").performClick()
+        rule.waitForIdle()
+        assertEquals(4, m.state.value.profile!!.look.hat)
+        rule.onRoot().captureRoboImage("../docs/screenshots/26_shop_cosmetics.png")
     }
 }

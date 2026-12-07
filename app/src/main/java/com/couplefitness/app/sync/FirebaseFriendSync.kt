@@ -5,6 +5,8 @@ import com.couplefitness.app.domain.RemoteUser
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -16,7 +18,8 @@ import java.io.Closeable
 
 /** Reads the fields we need from a google-services.json. */
 object FirebaseConfig {
-    data class Parsed(val projectId: String, val appId: String, val apiKey: String)
+    /** [webClientId] is the OAuth "web" client Firebase creates once Google sign-in is enabled. */
+    data class Parsed(val projectId: String, val appId: String, val apiKey: String, val webClientId: String? = null)
 
     fun parse(json: String, packageName: String): Parsed {
         val root = try { Json.parseToJsonElement(json.trim()).jsonObject } catch (e: Exception) {
@@ -32,7 +35,23 @@ object FirebaseConfig {
             ?: throw SyncException("mobilesdk_app_id bulunamadı.")
         val apiKey = client["api_key"]?.jsonArray?.firstOrNull()?.jsonObject?.get("current_key")?.jsonPrimitive?.contentOrNull
             ?: throw SyncException("api_key bulunamadı.")
-        return Parsed(projectId, appId, apiKey)
+        val webClient = client["oauth_client"]?.jsonArray.orEmpty().map { it.jsonObject }
+            .firstOrNull { it["client_type"]?.jsonPrimitive?.intOrNull == 3 }
+            ?.get("client_id")?.jsonPrimitive?.contentOrNull
+        return Parsed(projectId, appId, apiKey, webClient)
+    }
+}
+
+/** One named FirebaseApp per project, shared by friend sync and the Gemini meal assistant. */
+object FirebaseApps {
+    fun get(context: Context, configJson: String, instance: String = ""): FirebaseApp {
+        val cfg = FirebaseConfig.parse(configJson, context.packageName)
+        val name = "fitpals-${cfg.projectId}$instance"
+        return FirebaseApp.getApps(context).firstOrNull { it.name == name } ?: FirebaseApp.initializeApp(
+            context,
+            FirebaseOptions.Builder().setProjectId(cfg.projectId).setApplicationId(cfg.appId).setApiKey(cfg.apiKey).build(),
+            name,
+        )
     }
 }
 
@@ -52,17 +71,14 @@ class FirebaseFriendSync(
     instance: String = "",
 ) : FriendSync {
     private val app: FirebaseApp
+    override val webClientId: String?
     private val auth: FirebaseAuth
     private val db: FirebaseFirestore
 
     init {
         val cfg = FirebaseConfig.parse(configJson, context.packageName)
-        val name = "fitpals-${cfg.projectId}$instance"
-        app = FirebaseApp.getApps(context).firstOrNull { it.name == name } ?: FirebaseApp.initializeApp(
-            context,
-            FirebaseOptions.Builder().setProjectId(cfg.projectId).setApplicationId(cfg.appId).setApiKey(cfg.apiKey).build(),
-            name,
-        )
+        webClientId = cfg.webClientId
+        app = FirebaseApps.get(context, configJson, instance)
         auth = FirebaseAuth.getInstance(app)
         db = FirebaseFirestore.getInstance(app)
         if (emulatorHost != null) {
@@ -78,9 +94,11 @@ class FirebaseFriendSync(
     }
 
     override suspend fun ensureFriendCode(existing: String?): String = wrap("Arkadaş kodu alınamadı") {
-        if (existing != null) {
-            val doc = db.collection("codes").document(existing).get().await()
-            if (doc.getString("uid") == me) return@wrap existing
+        // After a reinstall + Google sign-in the code is only known from my user doc.
+        val candidate = existing ?: db.collection("users").document(me).get().await().getString("code")
+        if (candidate != null) {
+            val doc = db.collection("codes").document(candidate).get().await()
+            if (doc.getString("uid") == me) return@wrap candidate
         }
         repeat(8) {
             val code = FriendCodes.generate()
@@ -117,6 +135,25 @@ class FirebaseFriendSync(
         Unit
     }
 
+    override suspend fun poke(uid: String, emoji: String) = wrap("Gönderilemedi") {
+        db.collection("users").document(uid).collection("pokes")
+            .add(mapOf("from" to me, "emoji" to emoji, "at" to FieldValue.serverTimestamp())).await()
+        Unit
+    }
+
+    override suspend fun linkGoogle(idToken: String): GoogleLink = wrap("Google ile bağlanılamadı") {
+        val cred = GoogleAuthProvider.getCredential(idToken, null)
+        val user = auth.currentUser
+        val result = try {
+            if (user != null && user.isAnonymous) user.linkWithCredential(cred).await() else auth.signInWithCredential(cred).await()
+        } catch (e: FirebaseAuthUserCollisionException) {
+            // This Google account already owns a Fit Pals account: switch to it.
+            auth.signInWithCredential(cred).await()
+        }
+        val u = result.user ?: throw SyncException("Google hesabı okunamadı")
+        GoogleLink(u.uid, u.email.orEmpty())
+    }
+
     override suspend fun fetch(uids: List<String>): List<RemoteUser> = wrap("Arkadaşlar okunamadı") {
         uids.distinct().chunked(30).flatMap { chunk ->
             db.collection("users").whereIn(FieldPath.documentId(), chunk).get().await().documents
@@ -129,6 +166,7 @@ class FirebaseFriendSync(
         onFriends: (List<RemoteUser>) -> Unit,
         onIncoming: (added: List<String>, removed: List<String>) -> Unit,
         onError: (String) -> Unit,
+        onPoke: (from: String, emoji: String) -> Unit,
     ): Closeable {
         val regs = mutableListOf<ListenerRegistration>()
         val uid = me
@@ -144,6 +182,14 @@ class FirebaseFriendSync(
             if (docs.isEmpty()) return@addSnapshotListener
             onIncoming(docs.filter { it.getBoolean("removed") != true }.map { it.id }, docs.filter { it.getBoolean("removed") == true }.map { it.id })
             docs.forEach { it.reference.delete() } // processed
+        }
+        regs += db.collection("users").document(uid).collection("pokes").addSnapshotListener { snap, err ->
+            if (err != null) { onError("Senkron hatası: ${err.message}"); return@addSnapshotListener }
+            snap!!.documents.forEach { d ->
+                val from = d.getString("from"); val emoji = d.getString("emoji")
+                if (from != null && emoji != null) onPoke(from, emoji)
+                d.reference.delete()
+            }
         }
         return Closeable { regs.forEach { it.remove() } }
     }

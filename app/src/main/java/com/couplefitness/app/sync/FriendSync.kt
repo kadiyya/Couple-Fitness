@@ -1,8 +1,10 @@
 package com.couplefitness.app.sync
 
 import com.couplefitness.app.data.Gender
+import com.couplefitness.app.data.Gym
 import com.couplefitness.app.data.MainTask
 import com.couplefitness.app.data.MascotLook
+import com.couplefitness.app.data.OwnedItem
 import com.couplefitness.app.domain.RemoteUser
 import java.io.Closeable
 
@@ -12,16 +14,20 @@ data class MyPublicData(
     val gender: Gender,
     val look: MascotLook,
     val days: Map<String, Set<MainTask>>,
+    val verified: Map<String, Set<MainTask>> = emptyMap(),
+    val gym: Gym? = null,
 )
+
+data class GoogleLink(val uid: String, val email: String)
 
 class SyncException(msg: String) : Exception(msg)
 
 /**
- * Cloud friend sync. Each user publishes their name, mascot and recent ticks;
+ * Cloud friend sync. Each user publishes their name, mascot, recent ticks and gym;
  * friends are linked by a short friend code, both ways.
  */
 interface FriendSync {
-    /** Signs in (anonymously) and returns my uid. */
+    /** Signs in (anonymously, or with the Google account linked earlier) and returns my uid. */
     suspend fun connect(): String
 
     /** Returns my friend code, creating one the first time. */
@@ -35,19 +41,33 @@ interface FriendSync {
     /** Removes the link both ways where possible. */
     suspend fun unfriend(uid: String)
 
+    /** Sends a friend an emoji reaction ("dürt"). */
+    suspend fun poke(uid: String, emoji: String)
+
     /**
-     * Streams my friends' data, plus link changes made by others:
-     * [onIncoming] gets uids of users who added me and uids of users who removed me.
+     * Streams my friends' data, plus things others did to me:
+     * [onIncoming] gets uids of users who added me and uids of users who removed me,
+     * [onPoke] gets (sender uid, emoji).
      */
     fun observe(
         friendUids: List<String>,
         onFriends: (List<RemoteUser>) -> Unit,
         onIncoming: (added: List<String>, removed: List<String>) -> Unit,
         onError: (String) -> Unit,
+        onPoke: (from: String, emoji: String) -> Unit = { _, _ -> },
     ): Closeable
 
     /** Fetches users by uid (used for incoming adds). */
     suspend fun fetch(uids: List<String>): List<RemoteUser>
+
+    /** OAuth web client id for "Sign in with Google"; null if Google sign-in is not enabled in the project. */
+    val webClientId: String? get() = null
+
+    /**
+     * Links the current (anonymous) account to a Google account. If that Google account already has
+     * a Fit Pals account (e.g. after reinstalling), signs in to it instead: the returned uid then differs.
+     */
+    suspend fun linkGoogle(idToken: String): GoogleLink = throw SyncException("Google girişi desteklenmiyor")
 }
 
 object FriendCodes {
@@ -63,10 +83,41 @@ object UserDoc {
     fun toMap(me: MyPublicData, code: String?): Map<String, Any?> = mapOf(
         "name" to me.name,
         "gender" to me.gender.name,
-        "look" to mapOf("skin" to me.look.skin, "hair" to me.look.hair, "hairStyle" to me.look.hairStyle, "shirt" to me.look.shirt),
+        "look" to mapOf(
+            "skin" to me.look.skin, "hair" to me.look.hair, "hairStyle" to me.look.hairStyle, "shirt" to me.look.shirt,
+            "hat" to me.look.hat, "glasses" to me.look.glasses,
+        ),
         "code" to code,
-        "days" to me.days.mapValues { (_, v) -> v.map { it.name }.sorted() },
+        "days" to tasksMap(me.days),
+        "verified" to tasksMap(me.verified),
+        "gym" to me.gym?.let(::gymToMap),
     )
+
+    private fun tasksMap(m: Map<String, Set<MainTask>>) = m.mapValues { (_, v) -> v.map { it.name }.sorted() }
+
+    /** Firestore has no nested arrays, so items are "id,x,y" strings (just "id" when not placed). */
+    fun gymToMap(g: Gym): Map<String, Any> = mapOf(
+        "level" to g.level, "wall" to g.wallColor, "floor" to g.floorColor,
+        "items" to g.items.map { if (it.x != null && it.y != null) "${it.itemId},${it.x},${it.y}" else it.itemId }.take(80),
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    fun gymFromMap(m: Map<String, Any?>?): Gym? {
+        m ?: return null
+        fun n(k: String) = (m[k] as? Number)?.toInt() ?: 0
+        val items = (m["items"] as? List<*>).orEmpty().mapIndexedNotNull { i, raw ->
+            val parts = (raw as? String)?.split(',') ?: return@mapIndexedNotNull null
+            val id = parts[0]
+            if (runCatching { com.couplefitness.app.domain.Catalog.item(id) }.isFailure) return@mapIndexedNotNull null
+            OwnedItem(i.toLong(), id, parts.getOrNull(1)?.toIntOrNull(), parts.getOrNull(2)?.toIntOrNull())
+        }
+        return Gym(n("level").coerceIn(0, 3), n("wall"), n("floor"), items = items)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun tasksFrom(v: Any?): Map<String, Set<MainTask>> = (v as? Map<String, Any?>).orEmpty().mapValues { (_, list) ->
+        (list as? List<*>).orEmpty().mapNotNull { t -> runCatching { MainTask.valueOf(t as String) }.getOrNull() }.toSet()
+    }
 
     @Suppress("UNCHECKED_CAST")
     fun fromMap(uid: String, m: Map<String, Any?>): RemoteUser? {
@@ -74,9 +125,10 @@ object UserDoc {
         val gender = runCatching { Gender.valueOf(m["gender"] as String) }.getOrDefault(Gender.MALE)
         val l = m["look"] as? Map<String, Any?> ?: emptyMap()
         fun n(k: String) = (l[k] as? Number)?.toInt() ?: 0
-        val days = (m["days"] as? Map<String, Any?>).orEmpty().mapValues { (_, v) ->
-            (v as? List<*>).orEmpty().mapNotNull { t -> runCatching { MainTask.valueOf(t as String) }.getOrNull() }.toSet()
-        }
-        return RemoteUser(uid, name.take(16), gender, MascotLook(n("skin"), n("hair"), n("hairStyle"), n("shirt")), days)
+        return RemoteUser(
+            uid, name.take(16), gender,
+            MascotLook(n("skin"), n("hair"), n("hairStyle"), n("shirt"), n("hat"), n("glasses")),
+            tasksFrom(m["days"]), tasksFrom(m["verified"]), gymFromMap(m["gym"] as? Map<String, Any?>),
+        )
     }
 }

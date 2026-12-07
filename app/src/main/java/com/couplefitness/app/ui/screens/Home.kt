@@ -19,8 +19,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import com.couplefitness.app.ui.decodeThumb
+import com.couplefitness.app.ui.rememberPhotoInput
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -55,6 +62,8 @@ fun HomeScreen(model: AppModel, state: AppState, chat: MealChat, initialPage: In
     var showSheet by remember { mutableStateOf(initialSheetOpen) }
     var addFriend by remember { mutableStateOf(false) }
     var friendDetail by remember { mutableStateOf<Friend?>(null) }
+    var visitGym by remember { mutableStateOf<Friend?>(null) }
+    val bubbles by model.bubbles.collectAsState()
 
     Column(Modifier.fillMaxSize()) {
         // ---- Header ----
@@ -82,7 +91,7 @@ fun HomeScreen(model: AppModel, state: AppState, chat: MealChat, initialPage: In
             items(state.friends, key = { it.id }) { f ->
                 val done = friendDone(f, today, now)
                 val curse = curseFor(done, today, now, profile.nicknameHour)
-                MascotBox(f.look, curse, moodFor(done.size), displayName(f.name, curse), 96.dp, badge = "${done.size}/4") { friendDetail = f }
+                MascotBox(f.look, curse, moodFor(done.size), displayName(f.name, curse), 96.dp, badge = "${done.size}/4", bubble = bubbles[f.id]) { friendDetail = f }
             }
             item {
                 Column(Modifier.clickable { addFriend = true }, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -115,19 +124,50 @@ fun HomeScreen(model: AppModel, state: AppState, chat: MealChat, initialPage: In
         }
 
         // ---- Meal / calorie bar ----
-        MealBar(profile, day, chat, onOpen = { showSheet = true }, onSend = { model.sendMealMessage(it); showSheet = true })
+        MealBar(
+            profile, day, chat, onOpen = { showSheet = true },
+            onSend = { model.sendMealMessage(it); showSheet = true },
+            onPhoto = { jpeg, note -> model.sendMealPhoto(jpeg, note); showSheet = true },
+        )
     }
 
     if (showSheet) MealSheet(model, chat, profile, day) { showSheet = false }
+    visitGym?.let { f ->
+        val g = friendGym(f)
+        if (g != null) AlertDialog(
+            onDismissRequest = { visitGym = null },
+            title = { Text("${f.name}'in salonu") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GymCanvas(g, null, Modifier.fillMaxWidth()) { _, _ -> }
+                    Text("${Catalog.levelNames[g.level]} · ${g.items.count { !Catalog.item(it.itemId).isExtreme }} eşya", fontSize = 12.sp, color = Retro.dim)
+                    val ext = g.items.filter { Catalog.item(it.itemId).isExtreme }
+                    if (ext.isNotEmpty()) Text("Vitrin: " + ext.joinToString { Catalog.item(it.itemId).name }, fontSize = 12.sp, color = rarityColor(Rarity.EXTREME))
+                }
+            },
+            confirmButton = { TextButton({ visitGym = null }) { Text("Kapat") } },
+        )
+    }
     if (addFriend) AddFriendDialog(model, { addFriend = false }) { n, g -> model.addFriend(n, g); addFriend = false }
     friendDetail?.let { f ->
         val done = friendDone(f, today, now)
+        val verified = friendVerified(f, today)
         AlertDialog(
             onDismissRequest = { friendDetail = null },
             title = { Text(f.name) },
             text = {
                 Column {
-                    MainTask.entries.forEach { t -> Text((if (t in done) "✅ " else "⬜ ") + mainTaskTitle(t, f.gender)) }
+                    MainTask.entries.forEach { t ->
+                        Text((if (t in done) "✅ " else "⬜ ") + mainTaskTitle(t, f.gender) + if (t in verified) "  ✓ doğrulandı" else "")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("Tepki gönder:", style = MaterialTheme.typography.bodySmall, color = Retro.dim)
+                    Row {
+                        POKES.forEach { e ->
+                            Text(e, Modifier.clickable { model.poke(f.id, e) }.padding(6.dp).testTag("poke_$e"), fontSize = 22.sp)
+                        }
+                    }
+                    OutlinedButton({ visitGym = f; friendDetail = null }, enabled = friendGym(f) != null) { Text("🏋 Salonunu ziyaret et") }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         if (f.remoteUid != null) "Gerçek arkadaş · Firebase ile senkron"
@@ -147,8 +187,15 @@ private fun MainTasks(profile: Profile, day: DayLog, model: AppModel) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         MainTask.entries.forEach { t ->
             val done = t in day.mainDone
-            TaskCard(mainTaskTitle(t, profile.gender), done, "+${Rules.MAIN_TASK_POINTS}", Modifier.testTag("task_${t.name}")) { model.toggleMain(t) }
+            val verified = t in day.verified
+            TaskCard(
+                mainTaskTitle(t, profile.gender), done,
+                if (verified) "+${Rules.MAIN_TASK_POINTS + Rules.VERIFIED_BONUS}" else "+${Rules.MAIN_TASK_POINTS}",
+                Modifier.testTag("task_${t.name}"),
+                sub = if (verified) "✓ Health Connect ile doğrulandı" else null,
+            ) { model.toggleMain(t) }
         }
+        day.steps?.let { Text("👣 Bugün $it adım", color = Retro.dim, style = MaterialTheme.typography.bodySmall) }
         val n = day.mainDone.size
         Text(
             when {
@@ -200,7 +247,8 @@ private fun SideQuests(state: AppState, model: AppModel) {
                 TaskCard(
                     q.title, q.id in day.sideDone, "+${Rules.SIDE_CHECK_POINTS}",
                     Modifier.weight(1f),
-                    sub = "Bu hafta $cnt/${q.timesPerWeek}" + (if (complete) " ✔ tamamlandı" else " · tamamlayınca +${Rules.SIDE_WEEKLY_DONE_POINTS}"),
+                    sub = "Bu hafta $cnt/${q.timesPerWeek}" + (if (complete) " ✔ tamamlandı" else " · tamamlayınca +${Rules.SIDE_WEEKLY_DONE_POINTS}") +
+                        (q.autoSteps?.let { "\n👣 $it adımda otomatik tiklenir" } ?: ""),
                 ) { model.toggleSide(q.id) }
                 IconButton({ model.removeSideQuest(q.id) }) { Icon(Icons.Default.Delete, "Sil", tint = Retro.dim) }
             }
@@ -210,13 +258,14 @@ private fun SideQuests(state: AppState, model: AppModel) {
             Spacer(Modifier.height(8.dp))
         }
     }
-    if (adding) AddSideQuestDialog({ adding = false }) { t, n -> model.addSideQuest(t, n); adding = false }
+    if (adding) AddSideQuestDialog({ adding = false }) { t, n, steps -> model.addSideQuest(t, n, steps); adding = false }
 }
 
 @Composable
-private fun AddSideQuestDialog(onDismiss: () -> Unit, onAdd: (String, Int) -> Unit) {
+private fun AddSideQuestDialog(onDismiss: () -> Unit, onAdd: (String, Int, Int?) -> Unit) {
     var title by remember { mutableStateOf("") }
     var perWeek by remember { mutableIntStateOf(3) }
+    var steps by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Yeni yan görev") },
@@ -225,9 +274,14 @@ private fun AddSideQuestDialog(onDismiss: () -> Unit, onAdd: (String, Int) -> Un
                 OutlinedTextField(title, { title = it.take(40) }, label = { Text("Görev (ör. Yoga yap)") }, singleLine = true)
                 Text("Sıklık: haftada $perWeek kez" + if (perWeek == 7) " (her gün)" else "")
                 Slider(perWeek.toFloat(), { perWeek = it.toInt() }, valueRange = 1f..7f, steps = 5)
+                OutlinedTextField(
+                    steps, { v -> steps = v.filter { it.isDigit() }.take(6) },
+                    label = { Text("Adım hedefi (isteğe bağlı)") }, singleLine = true,
+                    supportingText = { Text("Doluysa Health Connect bu adıma ulaşınca otomatik tikler.") },
+                )
             }
         },
-        confirmButton = { TextButton({ onAdd(title, perWeek) }, enabled = title.isNotBlank()) { Text("Ekle") } },
+        confirmButton = { TextButton({ onAdd(title, perWeek, steps.toIntOrNull()) }, enabled = title.isNotBlank()) { Text("Ekle") } },
         dismissButton = { TextButton(onDismiss) { Text("Vazgeç") } },
     )
 }
@@ -310,9 +364,13 @@ fun rememberSpeechInput(onText: (String) -> Unit): () -> Unit {
 }
 
 @Composable
-private fun MealBar(profile: Profile, day: DayLog, chat: MealChat, onOpen: () -> Unit, onSend: (String) -> Unit) {
+private fun MealBar(
+    profile: Profile, day: DayLog, chat: MealChat, onOpen: () -> Unit, onSend: (String) -> Unit,
+    onPhoto: (ByteArray, String) -> Unit,
+) {
     var text by remember { mutableStateOf("") }
     val speak = rememberSpeechInput { text = it }
+    val photo = rememberPhotoInput { onPhoto(it, text); text = "" }
     val t = day.totals()
     PixelPanel(Modifier.fillMaxWidth().padding(8.dp), color = Color(0xFF1F4B3F), border = Retro.green, padding = 6.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -327,6 +385,7 @@ private fun MealBar(profile: Profile, day: DayLog, chat: MealChat, onOpen: () ->
                     placeholder = { Text("Ne yedin? ör. 2 yumurta, 1 dilim ekmek", fontSize = 12.sp) },
                     singleLine = true, textStyle = MaterialTheme.typography.bodyMedium,
                 )
+                PhotoButton(photo, !chat.loading)
                 IconButton(speak) { Icon(Icons.Default.Mic, "Sesle yaz", tint = Retro.green) }
                 IconButton({ if (text.isNotBlank()) { onSend(text); text = "" } }, enabled = !chat.loading) {
                     Icon(Icons.AutoMirrored.Filled.Send, "Gönder", tint = Retro.gold)
@@ -342,16 +401,26 @@ private fun MealSheet(model: AppModel, chat: MealChat, profile: Profile, day: Da
     ModalBottomSheet(onDismissRequest = onClose, containerColor = Retro.panel) {
         var text by remember { mutableStateOf("") }
         val speak = rememberSpeechInput { text = it }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Öğün Asistanı (${if (model.state.value.ai.provider == AiProvider.CLAUDE) "Claude" else "Gemini"})", style = MaterialTheme.typography.titleMedium, color = Retro.green)
-            if (chat.messages.isEmpty()) Text("Yediğini yaz ya da söyle; yapay zeka kalori ve makroları hesaplasın. Gerekirse detay sorar.", color = Retro.dim)
+        val photo = rememberPhotoInput { model.sendMealPhoto(it, text); text = "" }
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val providerName = when (model.state.value.ai.provider) { AiProvider.CLAUDE -> "Claude"; else -> "Gemini" }
+            Text("Öğün Asistanı ($providerName)", style = MaterialTheme.typography.titleMedium, color = Retro.green)
+            if (chat.messages.isEmpty()) Text("Yediğini yaz, söyle ya da tabağın fotoğrafını çek; yapay zeka kalori ve makroları hesaplasın. Gerekirse detay sorar.", color = Retro.dim)
             chat.messages.forEach { m ->
-                Text(
-                    m.text,
+                Column(
                     Modifier.fillMaxWidth(0.9f).align(if (m.fromUser) Alignment.End else Alignment.Start)
                         .border(2.dp, Retro.outline).background(if (m.fromUser) Retro.panel2 else Color(0xFF1F4B3F)).padding(8.dp),
-                    fontSize = 13.sp,
-                )
+                ) {
+                    m.image?.let { img ->
+                        val bmp = remember(img) { decodeThumb(img)?.asImageBitmap() }
+                        if (bmp != null) Image(bmp, "Öğün fotoğrafı", Modifier.fillMaxWidth().heightIn(max = 140.dp).padding(bottom = 4.dp))
+                        else Text("📷 Fotoğraf", fontSize = 13.sp)
+                    }
+                    Text(m.text, fontSize = 13.sp)
+                }
             }
             if (chat.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Retro.green)
             chat.error?.let { Text(it, color = Retro.red) }
@@ -365,12 +434,24 @@ private fun MealSheet(model: AppModel, chat: MealChat, profile: Profile, day: Da
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(text, { text = it }, Modifier.weight(1f), placeholder = { Text(if (chat.messages.isEmpty()) "Ne yedin?" else "Cevabın…") }, singleLine = true)
+                PhotoButton(photo, !chat.loading)
                 IconButton(speak) { Icon(Icons.Default.Mic, "Sesle yaz", tint = Retro.green) }
                 IconButton({ model.sendMealMessage(text); text = "" }, enabled = !chat.loading && text.isNotBlank()) {
                     Icon(Icons.AutoMirrored.Filled.Send, "Gönder", tint = Retro.gold)
                 }
             }
             if (chat.messages.isNotEmpty()) TextButton(model::resetChat) { Text("Yeni öğün") }
+
+            val st = model.state.value
+            val recent = Game.recentMeals(st, model.today)
+            if (st.favorites.isNotEmpty() || recent.isNotEmpty()) {
+                HorizontalDivider()
+                Text("HIZLI EKLE", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    st.favorites.forEach { m -> QuickChip("★ ${m.name}", m.kcal) { model.quickAdd(m) } }
+                    recent.forEach { m -> QuickChip(m.name, m.kcal) { model.quickAdd(m) } }
+                }
+            }
 
             HorizontalDivider()
             val t = day.totals()
@@ -387,9 +468,34 @@ private fun MealSheet(model: AppModel, chat: MealChat, profile: Profile, day: Da
                         Text("${m.type}: ${m.name}", fontSize = 13.sp)
                         Text("${m.kcal} kcal · P ${m.protein} · K ${m.carbs} · Y ${m.fat}", fontSize = 11.sp, color = Retro.dim)
                     }
+                    val fav = st.favorites.any { it.name == m.name }
+                    IconButton({ model.toggleFavorite(m) }) {
+                        Icon(if (fav) Icons.Default.Star else Icons.Default.StarBorder, if (fav) "Favorilerden çıkar" else "Favorilere ekle", tint = Retro.gold)
+                    }
                     IconButton({ model.removeMeal(m.id) }) { Icon(Icons.Default.Delete, "Sil", tint = Retro.dim) }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun PhotoButton(photo: com.couplefitness.app.ui.PhotoInput, enabled: Boolean) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        IconButton({ menu = true }, enabled = enabled) { Icon(Icons.Default.CameraAlt, "Fotoğrafla ekle", tint = Retro.green) }
+        DropdownMenu(menu, { menu = false }) {
+            DropdownMenuItem({ Text("📷 Fotoğraf çek") }, { menu = false; photo.takePhoto() })
+            DropdownMenuItem({ Text("🖼 Galeriden seç") }, { menu = false; photo.pickFromGallery() })
+        }
+    }
+}
+
+@Composable
+private fun QuickChip(name: String, kcal: Int, onClick: () -> Unit) {
+    Text(
+        "$name · $kcal",
+        Modifier.border(2.dp, Retro.outline).background(Retro.panel2).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 4.dp),
+        fontSize = 11.sp, maxLines = 1,
+    )
 }

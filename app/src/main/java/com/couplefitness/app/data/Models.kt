@@ -27,6 +27,10 @@ data class MascotLook(
     val hair: Int = 0,
     val hairStyle: Int = 0,
     val shirt: Int = 0,
+    /** Cosmetic hat, 0 = none. See [com.couplefitness.app.domain.Cosmetics]. */
+    val hat: Int = 0,
+    /** Cosmetic glasses, 0 = none. */
+    val glasses: Int = 0,
 )
 
 @Serializable
@@ -57,6 +61,8 @@ data class SideQuest(
     val title: String,
     /** Required completions per week (1..7). 7 = every day. */
     val timesPerWeek: Int,
+    /** If set, Health Connect ticks this quest automatically once the day's steps reach it. */
+    val autoSteps: Int? = null,
 )
 
 @Serializable
@@ -80,6 +86,10 @@ data class DayLog(
     val nutritionBonusPaid: Boolean = false,
     /** Chest tier earned this day, if any (for calendar). */
     val chestEarned: ChestTier? = null,
+    /** Main tasks confirmed by Health Connect data (shown with a "✓ doğrulandı" mark). */
+    val verified: Set<MainTask> = emptySet(),
+    /** Steps that day, from Health Connect. */
+    val steps: Int? = null,
 )
 
 @Serializable
@@ -123,6 +133,10 @@ data class Friend(
     val remoteUid: String? = null,
     /** Real friend's ticked main tasks by ISO date, mirrored from Firebase. */
     val remoteDays: Map<String, Set<MainTask>> = emptyMap(),
+    /** Real friend's Health Connect-verified tasks by ISO date. */
+    val remoteVerified: Map<String, Set<MainTask>> = emptyMap(),
+    /** Real friend's gym, for visiting it. */
+    val remoteGym: Gym? = null,
 )
 
 @Serializable
@@ -131,14 +145,21 @@ data class SyncSettings(
     val firebaseConfig: String = "",
     val uid: String? = null,
     val friendCode: String? = null,
+    /** Set once the account is linked to a Google account. */
+    val googleEmail: String? = null,
 )
 
 @Serializable
-enum class AiProvider { CLAUDE, GEMINI }
+enum class AiProvider {
+    /** Gemini through the Firebase project (Firebase AI Logic): no API key, sign in with Google. */
+    GOOGLE,
+    CLAUDE,
+    GEMINI,
+}
 
 @Serializable
 data class AiSettings(
-    val provider: AiProvider = AiProvider.CLAUDE,
+    val provider: AiProvider = AiProvider.GOOGLE,
     val claudeKey: String = "",
     val geminiKey: String = "",
     val claudeModel: String = "claude-opus-5-5",
@@ -159,4 +180,21 @@ data class AppState(
     val nextId: Long = 1,
     /** Personal 3-day block counter: date of the last day a streak chest was paid. */
     val lastStreakChestDate: String? = null,
+    /** Meals saved with ★ for one-tap re-adding. */
+    val favorites: List<Meal> = emptyList(),
+    /** Unlocked badge ids, see [com.couplefitness.app.domain.Badges]. */
+    val badges: Set<String> = emptySet(),
+    /** Bought cosmetic ids ("hat:1", "glasses:2"). */
+    val cosmetics: Set<String> = emptySet(),
+    val notifications: NotificationSettings = NotificationSettings(),
+    /** Health Connect auto-verification switched on by the user. */
+    val healthConnect: Boolean = false,
+)
+
+@Serializable
+data class NotificationSettings(
+    /** Remind me an hour before the nickname deadline if I'm below 2 tasks. */
+    val reminders: Boolean = true,
+    /** Friend pokes, adds, perfect days. */
+    val friendAlerts: Boolean = true,
 )

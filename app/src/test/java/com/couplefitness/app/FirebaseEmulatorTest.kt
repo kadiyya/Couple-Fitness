@@ -68,7 +68,8 @@ class FirebaseEmulatorTest {
         // A watches its inbox; B adds A by code.
         val incoming = mutableListOf<String>()
         val removed = mutableListOf<String>()
-        val inbox = a.observe(emptyList(), {}, { add, rem -> incoming += add; removed += rem }, { fail(it) })
+        val pokes = mutableListOf<Pair<String, String>>()
+        val inbox = a.observe(emptyList(), {}, { add, rem -> incoming += add; removed += rem }, { fail(it) }) { f, e -> pokes += f to e }
         val found = io { b.addByCode(codeA.lowercase()) }
         assertEquals(RemoteUser(uidA, "Gürhan", Gender.MALE, MascotLook(1, 2, 3, 4), mapOf(today to setOf(MainTask.FITNESS))), found)
         waitFor("incoming add") { uidB in incoming }
@@ -77,8 +78,18 @@ class FirebaseEmulatorTest {
         var latest: List<RemoteUser> = emptyList()
         val watch = b.observe(listOf(uidA), { latest = it }, { _, _ -> }, { fail(it) })
         waitFor("first snapshot") { latest.isNotEmpty() }
-        io { a.publish(MyPublicData("Gürhan", Gender.MALE, MascotLook(1, 2, 3, 4), mapOf(today to setOf(MainTask.FITNESS, MainTask.SLEEP)))) }
+        val gym = com.couplefitness.app.data.Gym(1, 2, 0, items = listOf(com.couplefitness.app.data.OwnedItem(0, "bench", 0, 1), com.couplefitness.app.data.OwnedItem(1, "wingsuit")))
+        io { a.publish(MyPublicData("Gürhan", Gender.MALE, MascotLook(1, 2, 3, 4, hat = 5), mapOf(today to setOf(MainTask.FITNESS, MainTask.SLEEP)), mapOf(today to setOf(MainTask.SLEEP)), gym)) }
         waitFor("live update") { latest.singleOrNull()?.days?.get(today)?.size == 2 }
+        val seen = latest.single()
+        assertEquals(setOf(MainTask.SLEEP), seen.verified[today])
+        assertEquals(gym, seen.gym)
+        assertEquals(5, seen.look.hat)
+
+        // Pokes arrive once and are cleared.
+        io { b.poke(uidA, "💪") }
+        waitFor("poke") { pokes.isNotEmpty() }
+        assertEquals(listOf(uidB to "💪"), pokes)
 
         // Unfriend reaches A's inbox.
         io { b.unfriend(uidA) }

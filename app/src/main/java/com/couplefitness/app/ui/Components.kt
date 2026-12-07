@@ -40,15 +40,20 @@ fun MascotBox(
     modifier: Modifier = Modifier,
     highlight: Boolean = false,
     badge: String? = null,
+    /** Emoji speech bubble (a friend's reaction), shown in the top-left corner. */
+    bubble: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val frame = rememberFrame()
-    Column(modifier.width(size + 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    // The whole tile (box + name) is the touch target.
+    Column(
+        modifier.width(size + 8.dp).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Box(
             Modifier
                 .size(size)
                 .border(3.dp, if (highlight) Retro.gold else Retro.red)
-                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
         ) {
             Canvas(Modifier.fillMaxSize().padding(3.dp)) {
                 val cell = this.size.minDimension / 24f
@@ -69,6 +74,13 @@ fun MascotBox(
                 // Window sill
                 drawRect(Color(0xFF8D5524), topLeft = Offset(0f, 22.5f * cell), size = Size(this.size.width, 1.5f * cell))
                 drawRect(Color(0xFF5C3A1E), topLeft = Offset(0f, 22.5f * cell), size = Size(this.size.width, 0.4f * cell))
+            }
+            if (bubble != null) {
+                Text(
+                    bubble,
+                    Modifier.align(Alignment.TopStart).padding(2.dp).background(Color.White).border(2.dp, Retro.outline).padding(horizontal = 2.dp),
+                    fontSize = 14.sp,
+                )
             }
             if (badge != null) {
                 Text(

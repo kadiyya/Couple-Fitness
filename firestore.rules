@@ -8,9 +8,12 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if request.auth != null;
       allow write: if request.auth != null && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['name', 'gender', 'look', 'code', 'days', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['name', 'gender', 'look', 'code', 'days', 'verified', 'gym', 'updatedAt'])
         && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() <= 16))
-        && (!('days' in request.resource.data) || request.resource.data.days.size() <= 31);
+        && (!('days' in request.resource.data) || request.resource.data.days.size() <= 31)
+        && (!('verified' in request.resource.data) || request.resource.data.verified.size() <= 31)
+        && (!('gym' in request.resource.data) || request.resource.data.gym == null
+            || (request.resource.data.gym is map && request.resource.data.gym.items.size() <= 80));
 
       // "X added / removed you". Only X can write the doc named after X;
       // only the owner can read and clear their inbox.
@@ -18,6 +21,16 @@ service cloud.firestore {
         allow create, update: if request.auth != null && request.auth.uid == fromUid
           && request.resource.data.keys().hasOnly(['removed', 'at'])
           && request.resource.data.removed is bool;
+        allow read, delete: if request.auth != null && request.auth.uid == uid;
+      }
+
+      // Emoji reactions ("dürt"). Anyone signed in can send one, signed with their own uid;
+      // only the owner reads and clears them.
+      match /pokes/{pokeId} {
+        allow create: if request.auth != null
+          && request.resource.data.keys().hasOnly(['from', 'emoji', 'at'])
+          && request.resource.data.from == request.auth.uid
+          && request.resource.data.emoji is string && request.resource.data.emoji.size() <= 8;
         allow read, delete: if request.auth != null && request.auth.uid == uid;
       }
     }

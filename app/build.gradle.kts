@@ -10,12 +10,28 @@ android {
     namespace = "com.couplefitness.app"
     compileSdk = 36
 
+    // A fixed debug key, so "Sign in with Google" works with one SHA-1 fingerprint registered in Firebase
+    // no matter which machine builds the APK (see README).
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.couplefitness.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+        // Optional: put your Firebase project's google-services.json at app/google-services.json and it is built
+        // into the app, so friends only tap "Google ile bağlan" (no pasting). Not committed (.gitignore).
+        val gs = file("google-services.json")
+        val cfg = if (gs.exists()) gs.readText() else ""
+        buildConfigField("String", "FIREBASE_CONFIG", "\"" + cfg.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", "") + "\"")
     }
 
     buildTypes {
@@ -27,7 +43,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     packaging {
         resources {
             excludes += setOf("META-INF/*", "META-INF/versions/**")
@@ -77,6 +93,16 @@ dependencies {
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
+    // Gemini through the user's Firebase project (no API key needed; free Gemini Developer API tier)
+    implementation("com.google.firebase:firebase-ai")
+    // "Sign in with Google" (links the anonymous account)
+    implementation("androidx.credentials:credentials:1.6.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    // Health Connect: auto-verify sleep / exercise / water / steps
+    implementation("androidx.health.connect:connect-client:1.1.0")
+    // Reminder notifications
+    implementation("androidx.work:work-runtime-ktx:2.11.2")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16.1")

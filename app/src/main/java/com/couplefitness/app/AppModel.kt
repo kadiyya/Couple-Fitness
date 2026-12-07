@@ -8,6 +8,7 @@ import com.couplefitness.app.ai.ChatMsg
 import com.couplefitness.app.ai.MealAi
 import com.couplefitness.app.data.*
 import com.couplefitness.app.domain.*
+import com.couplefitness.app.health.HealthSource
 import com.couplefitness.app.sync.FriendSync
 import com.couplefitness.app.sync.MyPublicData
 import com.couplefitness.app.sync.SyncException
@@ -42,9 +43,15 @@ class AppModel(
     initial: AppState? = null,
     val clock: () -> LocalDateTime = { LocalDateTime.now() },
     private val rnd: Random = Random.Default,
-    private val aiFactory: (AiSettings) -> MealAi = { MealAi.from(it) },
+    /** Builds the meal assistant from the AI settings and the active Firebase config. */
+    private val aiFactory: (AiSettings, String) -> MealAi = { s, _ -> MealAi.from(s) },
     /** Builds the cloud sync from a google-services.json; null = sync unavailable (tests/previews). */
     private val syncFactory: ((String) -> FriendSync)? = null,
+    /** google-services.json compiled into the app (app/google-services.json at build time), if any. */
+    val builtInFirebaseConfig: String = "",
+    private val health: HealthSource? = null,
+    /** Posts a system notification (title, text) when the app is in the background. */
+    private val notifier: ((String, String) -> Unit)? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(initial ?: store?.load() ?: AppState())
@@ -66,20 +73,45 @@ class AppModel(
     private var observedUids: List<String> = emptyList()
     private var publishJob: Job? = null
 
+    /** Set by the activity: system notifications only while the app is not visible. */
+    var inForeground = true
+
+    /** Emoji bubbles shown over friends' mascots for a few seconds: friend id → emoji. */
+    private val _bubbles = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val bubbles: StateFlow<Map<Long, String>> = _bubbles.asStateFlow()
+
+    /** Last Health Connect reading, for the profile screen. */
+    private val _lastHealth = MutableStateFlow<HealthDay?>(null)
+    val lastHealth: StateFlow<HealthDay?> = _lastHealth.asStateFlow()
+
+    /** The Firebase config in use: pasted by the user, else the one built into the app. */
+    val firebaseConfig: String get() = _state.value.sync.firebaseConfig.ifBlank { builtInFirebaseConfig }
+
     init {
+        // Old installs defaulted to Claude; without a key, switch them to the key-less Google option.
+        _state.value.ai.let { if (it.provider != AiProvider.GOOGLE && it.claudeKey.isBlank() && it.geminiKey.isBlank()) _state.value = _state.value.copy(ai = it.copy(provider = AiProvider.GOOGLE)) }
         settle()
-        if (_state.value.sync.firebaseConfig.isNotBlank()) startSync()
+        if (firebaseConfig.isNotBlank()) startSync()
     }
 
     /** Pays out bonuses for days that have ended. Call on start and when the app resumes. */
     fun settle() = apply { Game.settlePastDays(_state.value, today) }
 
-    private fun commit(s: AppState) {
+    private fun commit(next: AppState) {
         val old = _state.value
+        val badges = Badges.check(next, clock())
+        val s = badges.state
         _state.value = s
         store?.save(s)
-        if (sync != null && (old.days != s.days || old.profile != s.profile)) schedulePublish()
+        if (badges.events.isNotEmpty()) _toasts.update { it + badges.events }
+        if (sync != null && (old.days != s.days || old.profile != s.profile || old.gym != s.gym)) schedulePublish()
         if (sync != null && remoteUids(old) != remoteUids(s)) restartObserver()
+    }
+
+    /** Friend news: a snackbar in the app, a notification when it is in the background. */
+    private fun alert(msg: String) {
+        if (inForeground || notifier == null) toast(msg)
+        else if (_state.value.notifications.friendAlerts) notifier.invoke("Fit Pals", msg)
     }
 
     // ---- Cloud friend sync ----
@@ -96,16 +128,21 @@ class AppModel(
 
     fun startSync() {
         val factory = syncFactory ?: return
-        val cfg = _state.value.sync.firebaseConfig
+        val cfg = firebaseConfig
         if (cfg.isBlank() || _state.value.profile == null) return
+        try { connectWith(factory(cfg)) } catch (e: Exception) { _sync.value = SyncStatus.Failed(e.message ?: "Firebase hatası") }
+    }
+
+    /** Signs in with [sy], gets the friend code, publishes and starts listening. */
+    private fun connectWith(sy: FriendSync) {
         _sync.value = SyncStatus.Connecting
         viewModelScope.launch {
             try {
-                val sy = factory(cfg)
                 val uid = sy.connect()
                 val code = sy.ensureFriendCode(_state.value.sync.friendCode.takeIf { _state.value.sync.uid == uid })
                 sync = sy
                 commit(_state.value.copy(sync = _state.value.sync.copy(uid = uid, friendCode = code)))
+                webClientId = sy.webClientId
                 publishNow()
                 restartObserver()
                 _sync.value = SyncStatus.Online(code)
@@ -113,6 +150,31 @@ class AppModel(
                 _sync.value = SyncStatus.Failed(e.message ?: "Hata")
             } catch (e: Exception) {
                 _sync.value = SyncStatus.Failed("Firebase hatası: ${e.message}")
+            }
+        }
+    }
+
+    /** OAuth client for "Sign in with Google", known once connected. */
+    var webClientId: String? = null
+        private set
+
+    /** Links this account to Google with an ID token from Credential Manager. */
+    fun linkGoogle(idToken: String, onDone: (Boolean) -> Unit = {}) {
+        val sy = sync ?: run { toast("Önce senkron bağlanmalı."); onDone(false); return }
+        viewModelScope.launch {
+            try {
+                val link = sy.linkGoogle(idToken)
+                val switched = link.uid != _state.value.sync.uid
+                commit(_state.value.copy(sync = _state.value.sync.copy(googleEmail = link.email)))
+                if (switched) {
+                    // Signed in to an existing account (e.g. after reinstalling): reconnect as that user.
+                    stopSync()
+                    connectWith(sy)
+                }
+                toast("Google hesabı bağlandı: ${link.email}")
+                onDone(true)
+            } catch (e: SyncException) {
+                toast(e.message ?: "Google ile bağlanılamadı"); onDone(false)
             }
         }
     }
@@ -126,7 +188,8 @@ class AppModel(
     private suspend fun publishNow() {
         val sy = sync ?: return
         val p = _state.value.profile ?: return
-        sy.publish(MyPublicData(p.name, p.gender, p.look, Game.recentDays(_state.value, today)))
+        val s = _state.value
+        sy.publish(MyPublicData(p.name, p.gender, p.look, Game.recentDays(s, today), Game.recentVerified(s, today), s.gym))
     }
 
     private fun schedulePublish() {
@@ -145,10 +208,52 @@ class AppModel(
         observedUids = uids
         observer = sy.observe(
             uids,
-            onFriends = { users -> commit(Game.mergeRemoteFriends(_state.value, users.filter { it.uid in observedUids })) },
+            onFriends = { users -> onFriends(users.filter { it.uid in observedUids }) },
             onIncoming = { added, removed -> onIncoming(added, removed) },
             onError = { toast(it) },
+            onPoke = { from, emoji -> onPoke(from, emoji) },
         )
+    }
+
+    private fun onFriends(users: List<RemoteUser>) {
+        val key = today.key()
+        val before = _state.value.friends.associate { it.remoteUid to it.remoteDays[key].orEmpty().size }
+        commit(Game.mergeRemoteFriends(_state.value, users))
+        users.filter { (before[it.uid] ?: 4) < 4 && it.days[key].orEmpty().size >= 4 }
+            .forEach { alert("${it.name} bugün 4/4 yaptı! Sıra sende 💪") }
+    }
+
+    private fun onPoke(fromUid: String, emoji: String) {
+        val f = _state.value.friends.firstOrNull { it.remoteUid == fromUid } ?: return
+        showBubble(f.id, emoji)
+        alert(pokeText(f.name, emoji))
+    }
+
+    private fun showBubble(friendId: Long, emoji: String) {
+        _bubbles.update { it + (friendId to emoji) }
+        viewModelScope.launch {
+            delay(8000)
+            _bubbles.update { if (it[friendId] == emoji) it - friendId else it }
+        }
+    }
+
+    /** Sends a friend an emoji reaction. Demo friends answer with one of their own. */
+    fun poke(friendId: Long, emoji: String) {
+        val f = _state.value.friends.firstOrNull { it.id == friendId } ?: return
+        val uid = f.remoteUid
+        if (uid == null) {
+            toast("$emoji ${f.name}'a gönderildi")
+            viewModelScope.launch {
+                delay(2500)
+                val back = POKES[rnd.nextInt(POKES.size)]
+                showBubble(f.id, back)
+                alert(pokeText(f.name, back))
+            }
+            return
+        }
+        viewModelScope.launch {
+            try { sync?.poke(uid, emoji); toast("$emoji ${f.name}'a gönderildi") } catch (e: SyncException) { toast(e.message ?: "Gönderilemedi") }
+        }
     }
 
     private fun onIncoming(added: List<String>, removed: List<String>) {
@@ -161,7 +266,7 @@ class AppModel(
             try {
                 val users = sync?.fetch(newOnes).orEmpty()
                 commit(Game.mergeRemoteFriends(_state.value, users))
-                users.forEach { toast("${it.name} seni arkadaş olarak ekledi!") }
+                users.forEach { alert("${it.name} seni arkadaş olarak ekledi!") }
             } catch (e: SyncException) { toast(e.message ?: "Senkron hatası") }
         }
     }
@@ -188,6 +293,9 @@ class AppModel(
         if (o.events.isNotEmpty()) _toasts.update { it + o.events }
     }
 
+    /** Shows a message from the UI layer (e.g. a failed Google sign-in). */
+    fun message(msg: String) = toast(msg)
+
     fun consumeToast() = _toasts.update { it.drop(1) }
 
     // ---- Onboarding / profile ----
@@ -200,13 +308,46 @@ class AppModel(
 
     fun updateAi(f: (AiSettings) -> AiSettings) = commit(_state.value.copy(ai = f(_state.value.ai)))
 
+    fun updateNotifications(f: (NotificationSettings) -> NotificationSettings) =
+        commit(_state.value.copy(notifications = f(_state.value.notifications)))
+
+    // ---- Health Connect ----
+
+    val healthAvailable: Boolean get() = health?.available() == true
+
+    fun setHealthConnect(on: Boolean) {
+        commit(_state.value.copy(healthConnect = on))
+        if (on) syncHealth() else _lastHealth.value = null
+    }
+
+    /** Reads today's (and yesterday's late) Health Connect data and verifies tasks. Called on resume. */
+    fun syncHealth() {
+        val h = health ?: return
+        if (!_state.value.healthConnect || _state.value.profile == null) return
+        viewModelScope.launch {
+            try {
+                if (!h.available() || !h.hasPermissions()) return@launch
+                val now = clock()
+                val yesterday = h.read(today.minusDays(1))
+                this@AppModel.apply { Game.applyHealth(it, today.minusDays(1), yesterday.copy(sleepMinutes = null), now) }
+                val day = h.read(today)
+                _lastHealth.value = day
+                this@AppModel.apply { Game.applyHealth(it, today, day, now) }
+            } catch (e: Exception) {
+                toast("Health Connect okunamadı: ${e.message}")
+            }
+        }
+    }
+
     fun resetAll() { stopSync(); _sync.value = SyncStatus.Off; commit(AppState()) }
 
     // ---- Tasks ----
 
     fun toggleMain(task: MainTask) = apply { Game.toggleMain(it, today, task, clock()) }
     fun toggleSide(id: Long) = apply { Game.toggleSide(it, today, id) }
-    fun addSideQuest(title: String, perWeek: Int) { if (title.isNotBlank()) commit(Game.addSideQuest(_state.value, title, perWeek)) }
+    fun addSideQuest(title: String, perWeek: Int, autoSteps: Int? = null) {
+        if (title.isNotBlank()) commit(Game.addSideQuest(_state.value, title, perWeek, autoSteps))
+    }
     fun removeSideQuest(id: Long) = commit(Game.removeSideQuest(_state.value, id))
 
     // ---- Friends ----
@@ -229,6 +370,8 @@ class AppModel(
     fun place(uid: Long, x: Int, y: Int) = commit(Game.place(_state.value, uid, x, y))
     fun storeItem(uid: Long) = commit(Game.store(_state.value, uid))
 
+    fun buyCosmetic(id: String) = apply { Game.buyCosmetic(it, id) }
+
     fun openChest(t: ChestTier): GymItemDef? {
         val r = Game.openChest(_state.value, t, rnd) ?: return null
         commit(r.first)
@@ -239,12 +382,23 @@ class AppModel(
 
     fun sendMealMessage(text: String) {
         val t = text.trim()
-        if (t.isEmpty() || _chat.value.loading) return
-        val msgs = _chat.value.messages + ChatMsg(true, t)
+        if (t.isEmpty()) return
+        send(ChatMsg(true, t))
+    }
+
+    /** Sends a JPEG photo of the meal (with an optional note) to the assistant. A photo starts a new meal. */
+    fun sendMealPhoto(jpeg: ByteArray, caption: String = "") {
+        if (_chat.value.result != null) _chat.value = MealChat()
+        send(ChatMsg(true, caption.trim().ifBlank { "Fotoğraftaki öğünün kalori ve makrolarını hesapla." }, jpeg))
+    }
+
+    private fun send(msg: ChatMsg) {
+        if (_chat.value.loading) return
+        val msgs = _chat.value.messages + msg
         _chat.value = MealChat(messages = msgs, loading = true)
         viewModelScope.launch {
             try {
-                val reply = aiFactory(_state.value.ai).ask(msgs)
+                val reply = aiFactory(_state.value.ai, firebaseConfig).ask(msgs)
                 _chat.update {
                     when (reply) {
                         is AiReply.Question -> it.copy(messages = it.messages + ChatMsg(false, reply.text), loading = false)
@@ -277,6 +431,14 @@ class AppModel(
     }
 
     fun addManualMeal(meal: Meal) = commit(Game.addMeal(_state.value, today, meal))
+
+    /** Re-adds a favourite or recent meal to today in one tap. */
+    fun quickAdd(meal: Meal) {
+        commit(Game.addMeal(_state.value, today, meal.copy(id = 0)))
+        toast("${meal.name} eklendi: ${meal.kcal} kcal")
+    }
+
+    fun toggleFavorite(meal: Meal) = commit(Game.toggleFavorite(_state.value, meal))
     fun removeMeal(id: Long) = commit(Game.removeMeal(_state.value, today, id))
     fun resetChat() { _chat.value = MealChat() }
 }

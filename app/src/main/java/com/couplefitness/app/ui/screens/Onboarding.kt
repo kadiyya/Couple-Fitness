@@ -108,13 +108,28 @@ fun <T> ChipRow(items: List<T>, selected: T, label: (T) -> String, onSelect: (T)
 }
 
 @Composable
-fun LookEditor(look: MascotLook, modifier: Modifier = Modifier, onChange: (MascotLook) -> Unit) {
+fun LookEditor(
+    look: MascotLook,
+    modifier: Modifier = Modifier,
+    /** Owned hat / glasses indexes (0 = none); the rows only show once something is owned. */
+    hats: List<Int> = listOf(0),
+    glasses: List<Int> = listOf(0),
+    onChange: (MascotLook) -> Unit,
+) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Cycler("Ten", look.skin, MascotPalette.skins.size) { onChange(look.copy(skin = it)) }
         Cycler("Saç rengi", look.hair, MascotPalette.hairs.size) { onChange(look.copy(hair = it)) }
         Cycler("Saç: ${MascotPalette.hairStyles[look.hairStyle]}", look.hairStyle, MascotPalette.hairStyles.size) { onChange(look.copy(hairStyle = it)) }
         Cycler("Tişört", look.shirt, MascotPalette.shirts.size) { onChange(look.copy(shirt = it)) }
+        if (hats.size > 1) OptionCycler("Şapka", look.hat, hats) { onChange(look.copy(hat = it)) }
+        if (glasses.size > 1) OptionCycler("Gözlük", look.glasses, glasses) { onChange(look.copy(glasses = it)) }
     }
+}
+
+@Composable
+private fun OptionCycler(label: String, value: Int, options: List<Int>, onChange: (Int) -> Unit) {
+    val i = options.indexOf(value).coerceAtLeast(0)
+    Cycler(if (value == 0) "$label: yok" else label, i, options.size) { onChange(options[it]) }
 }
 
 @Composable

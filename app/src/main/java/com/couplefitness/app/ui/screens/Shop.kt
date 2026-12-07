@@ -20,6 +20,10 @@ import com.couplefitness.app.data.AppState
 import com.couplefitness.app.data.ChestTier
 import com.couplefitness.app.data.Rarity
 import com.couplefitness.app.domain.Catalog
+import com.couplefitness.app.domain.Cosmetics
+import com.couplefitness.app.data.MascotLook
+import com.couplefitness.app.ui.pixel.mascotSprite
+import androidx.compose.ui.platform.testTag
 import com.couplefitness.app.ui.pixel.ItemSprites
 import com.couplefitness.app.ui.pixel.SpriteImage
 import com.couplefitness.app.ui.theme.PixelPanel
@@ -32,6 +36,31 @@ fun ShopScreen(model: AppModel, state: AppState) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("MAĞAZA", style = MaterialTheme.typography.titleLarge, color = Retro.gold, modifier = Modifier.weight(1f))
             Text("${state.points} puan", color = Retro.gold, fontWeight = FontWeight.Bold)
+        }
+
+        Section("Maskot aksesuarları") {
+            Text("Aldığın aksesuar maskotuna takılır; Profil'den değiştirebilirsin. Arkadaşların da görür!", fontSize = 11.sp, color = Retro.dim)
+            Cosmetics.all.chunked(4).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { c ->
+                        val owned = c.id in state.cosmetics
+                        val look = (state.profile?.look ?: MascotLook()).let {
+                            if (c.slot == Cosmetics.Slot.HAT) it.copy(hat = c.index, glasses = 0) else it.copy(glasses = c.index, hat = 0)
+                        }
+                        Column(
+                            Modifier.weight(1f).border(2.dp, if (owned) Retro.green else Retro.outline).background(Retro.panel2)
+                                .clickable(enabled = !owned && state.points >= c.price) { model.buyCosmetic(c.id) }.padding(4.dp)
+                                .testTag("cosmetic_${c.id}"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            SpriteImage(mascotSprite(look, null, 1, 0), Modifier.size(44.dp))
+                            Text(c.name, fontSize = 9.sp, textAlign = TextAlign.Center, maxLines = 2, minLines = 2)
+                            Text(if (owned) "Sende ✓" else "${c.price}", color = if (owned) Retro.green else if (state.points >= c.price) Retro.gold else Retro.dim, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+                    }
+                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
         }
 
         Section("Sandıklar") {

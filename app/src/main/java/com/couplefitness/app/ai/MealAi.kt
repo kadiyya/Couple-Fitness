@@ -3,7 +3,11 @@ package com.couplefitness.app.ai
 import com.anthropic.client.okhttp.AnthropicOkHttpClient
 import com.anthropic.errors.AnthropicServiceException
 import com.anthropic.models.beta.AnthropicBeta
+import com.anthropic.models.beta.messages.BetaBase64ImageSource
+import com.anthropic.models.beta.messages.BetaContentBlockParam
+import com.anthropic.models.beta.messages.BetaImageBlockParam
 import com.anthropic.models.beta.messages.BetaOutputConfig
+import com.anthropic.models.beta.messages.BetaTextBlockParam
 import com.anthropic.models.beta.messages.MessageCreateParams
 import com.couplefitness.app.data.AiProvider
 import com.couplefitness.app.data.AiSettings
@@ -14,8 +18,14 @@ import kotlinx.serialization.json.*
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Base64
 
-data class ChatMsg(val fromUser: Boolean, val text: String)
+/** A chat turn; a user turn may carry a JPEG photo of the meal. */
+class ChatMsg(val fromUser: Boolean, val text: String, val image: ByteArray? = null) {
+    override fun equals(other: Any?) = other is ChatMsg && other.fromUser == fromUser && other.text == text && other.image.contentEquals(image)
+    override fun hashCode() = text.hashCode() * 31 + fromUser.hashCode()
+    override fun toString() = "ChatMsg($fromUser, $text${if (image != null) ", +photo" else ""})"
+}
 
 @Serializable
 data class FoodItem(
@@ -41,7 +51,8 @@ class AiException(msg: String) : Exception(msg)
 
 object MealPrompt {
     val SYSTEM = """
-        Sen bir beslenme asistanısın. Kullanıcı Türkçe olarak yediği öğünü yazar ya da söyler.
+        Sen bir beslenme asistanısın. Kullanıcı Türkçe olarak yediği öğünü yazar, söyler ya da tabağın fotoğrafını gönderir.
+        Fotoğraf varsa içindeki yiyecekleri tanı ve tabağın, çatalın, elin boyutuna göre porsiyonu tahmin et.
         Görevin öğündeki yiyeceklerin kalorisini ve makrolarını (protein, karbonhidrat, yağ; gram) tahmin etmek.
         Porsiyon, pişirme yöntemi ya da içerik sonucu belirgin biçimde değiştiriyorsa ve kullanıcı belirtmediyse,
         önce kısa tek bir soru sor. En fazla 2 soru sor; sonra makul varsayımlarla hesapla.
@@ -85,6 +96,7 @@ interface MealAi {
 
     companion object {
         fun from(s: AiSettings): MealAi = when (s.provider) {
+            AiProvider.GOOGLE -> throw AiException("Google (Gemini) için önce Profil → Google ile bağlan.")
             AiProvider.CLAUDE -> {
                 if (s.claudeKey.isBlank()) throw AiException("Ayarlar'dan Claude API anahtarını gir.")
                 ClaudeMealAi(s.claudeKey.trim(), s.claudeModel.ifBlank { "claude-opus-5-5" })
@@ -110,7 +122,23 @@ class ClaudeMealAi(private val apiKey: String, private val model: String) : Meal
             // Server-side refusal fallback: if the model declines, the server retries on a suitable model.
             .addBeta(AnthropicBeta.SERVER_SIDE_FALLBACK_2026_07_01)
             .fallbacksDefault()
-        for (m in history) if (m.fromUser) b.addUserMessage(m.text) else b.addAssistantMessage(m.text)
+        for (m in history) when {
+            !m.fromUser -> b.addAssistantMessage(m.text)
+            m.image != null -> b.addUserMessageOfContentBlockParams(
+                listOf(
+                    BetaContentBlockParam.ofImage(
+                        BetaImageBlockParam.builder().source(
+                            BetaBase64ImageSource.builder()
+                                .mediaType(BetaBase64ImageSource.MediaType.IMAGE_JPEG)
+                                .data(Base64.getEncoder().encodeToString(m.image))
+                                .build(),
+                        ).build(),
+                    ),
+                    BetaContentBlockParam.ofText(BetaTextBlockParam.builder().text(m.text).build()),
+                ),
+            )
+            else -> b.addUserMessage(m.text)
+        }
         val msg = try {
             client.beta().messages().create(b.build())
         } catch (e: AnthropicServiceException) {
@@ -134,7 +162,16 @@ class GeminiMealAi(private val apiKey: String, private val model: String) : Meal
             putJsonArray("contents") {
                 for (m in history) addJsonObject {
                     put("role", if (m.fromUser) "user" else "model")
-                    putJsonArray("parts") { addJsonObject { put("text", m.text) } }
+                    putJsonArray("parts") {
+                        m.image?.let { img ->
+                            addJsonObject {
+                                putJsonObject("inline_data") {
+                                    put("mime_type", "image/jpeg"); put("data", Base64.getEncoder().encodeToString(img))
+                                }
+                            }
+                        }
+                        addJsonObject { put("text", m.text) }
+                    }
                 }
             }
             putJsonObject("generationConfig") { put("responseMimeType", "application/json") }

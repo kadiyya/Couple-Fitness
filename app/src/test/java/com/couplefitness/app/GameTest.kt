@@ -6,6 +6,8 @@ import com.couplefitness.app.data.*
 import com.couplefitness.app.domain.*
 import com.couplefitness.app.ui.pixel.ItemSprites
 import com.couplefitness.app.ui.pixel.mascotSprite
+import com.couplefitness.app.notify.Reminders
+import com.couplefitness.app.sync.UserDoc
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
@@ -192,5 +194,122 @@ class GameTest {
             assertEquals(it.id, expectedW, sp.w)
             assertTrue(it.id, sp.px.count { p -> p != 0L } > 20)
         }
+    }
+
+    // ---- Health Connect ----
+
+    @Test fun health_data_ticks_and_verifies_tasks_once() {
+        var s = base()
+        s = Game.addSideQuest(s, "10.000 adım", 5, autoSteps = 10_000)
+        val q = s.sideQuests.single()
+        val h = HealthDay(sleepMinutes = 470, exerciseMinutes = 35, steps = 11_200, waterMl = 1200)
+        val o = Game.applyHealth(s, day1, h, at(day1))
+        s = o.state
+        val d = s.day(day1)
+        assertEquals(setOf(MainTask.SLEEP, MainTask.FITNESS), d.mainDone)
+        assertEquals(setOf(MainTask.SLEEP, MainTask.FITNESS), d.verified)
+        assertEquals(11_200, d.steps)
+        assertTrue(q.id in d.sideDone)
+        assertEquals(2 * (Rules.MAIN_TASK_POINTS + Rules.VERIFIED_BONUS) + Rules.SIDE_CHECK_POINTS, s.points)
+        assertTrue(o.events.any { it.contains("Uyku") && it.contains("doğrulandı") })
+        // Applying the same data again changes nothing.
+        assertEquals(s, Game.applyHealth(s, day1, h, at(day1)).state)
+        // Not enough data → no ticks; water target is 2.5 L for men.
+        val none = Game.applyHealth(base(), day1, HealthDay(sleepMinutes = 400, exerciseMinutes = 10, waterMl = 2300), at(day1)).state
+        assertTrue(none.day(day1).mainDone.isEmpty())
+    }
+
+    @Test fun manual_tick_then_verification_pays_only_the_bonus_and_untick_takes_it_back() {
+        var s = Game.toggleMain(base(), day1, MainTask.WATER, at(day1)).state
+        assertEquals(100, s.points)
+        s = Game.applyHealth(s, day1, HealthDay(waterMl = 2600), at(day1)).state
+        assertEquals(100 + Rules.VERIFIED_BONUS, s.points)
+        assertEquals(setOf(MainTask.WATER), s.day(day1).verified)
+        s = Game.toggleMain(s, day1, MainTask.WATER, at(day1)).state
+        assertEquals(0, s.points)
+        assertTrue(s.day(day1).verified.isEmpty())
+    }
+
+    // ---- Badges, leaderboard, cosmetics ----
+
+    @Test fun badges_unlock_once_and_pay_reward() {
+        var s = base()
+        assertTrue(Badges.check(s, at(day1)).events.isEmpty())
+        for (i in 0 until 7) {
+            val d = day1.plusDays(i.toLong())
+            s = Game.toggleMain(s, d, MainTask.FITNESS, at(d)).state
+            s = Game.toggleMain(s, d, MainTask.WATER, at(d)).state
+        }
+        val o = Badges.check(s, at(day1.plusDays(6)))
+        assertEquals(setOf("first_task", "streak_7"), o.state.badges)
+        assertEquals(s.points + 50 + 300, o.state.points)
+        assertTrue(Badges.check(o.state, at(day1.plusDays(6))).events.isEmpty())
+        assertEquals(7, Badges.longestStreak(s))
+    }
+
+    @Test fun weekly_leaderboard_ranks_by_tasks_and_verified_bonus() {
+        val wed = LocalDate.of(2026, 12, 2) // week starts Mon 30 Nov
+        var s = base()
+        s = Game.toggleMain(s, wed.minusDays(7), MainTask.FITNESS, at(wed)).state // last week: ignored
+        s = Game.toggleMain(s, wed, MainTask.FITNESS, at(wed)).state
+        s = Game.applyHealth(s, wed, HealthDay(sleepMinutes = 500), at(wed)).state
+        val friend = Friend(50, "Yağmur", Gender.FEMALE, MascotLook(), remoteUid = "u",
+            remoteDays = mapOf(wed.toString() to setOf(MainTask.WATER, MainTask.SUGAR), "2026-11-30" to setOf(MainTask.WATER)))
+        s = s.copy(friends = listOf(friend))
+        val rows = weeklyLeaderboard(s, wed.atTime(22, 0))
+        assertEquals(listOf("Yağmur", "Gürhan"), rows.map { it.name })
+        assertEquals(300, rows[0].score)
+        assertEquals(2 * 100 + Rules.VERIFIED_BONUS, rows[1].score)
+        assertTrue(rows[1].isMe)
+    }
+
+    @Test fun cosmetics_are_bought_and_worn() {
+        var s = base().copy(points = 1000)
+        s = Game.buyCosmetic(s, "hat:4").state
+        assertEquals(100, s.points)
+        assertEquals(4, s.profile!!.look.hat)
+        assertTrue("hat:4" in s.cosmetics)
+        assertEquals(listOf(0, 4), Cosmetics.owned(s, Cosmetics.Slot.HAT))
+        assertEquals("Yeterli puan yok", Game.buyCosmetic(s, "hat:5").events.single())
+        for (c in Cosmetics.all) for (f in 0..7) {
+            val look = if (c.slot == Cosmetics.Slot.HAT) MascotLook(hat = c.index) else MascotLook(glasses = c.index)
+            val plain = mascotSprite(MascotLook(), null, 1, f).px
+            assertFalse(c.name, plain.contentEquals(mascotSprite(look, null, 1, f).px))
+        }
+    }
+
+    @Test fun favourites_and_recent_meals() {
+        var s = base()
+        s = Game.addMeal(s, day1, Meal(0, "Menemen", 350, 15, 10, 25))
+        s = Game.addMeal(s, day1.plusDays(1), Meal(0, "Tavuk pilav", 650, 45, 80, 15))
+        s = Game.addMeal(s, day1.plusDays(1), Meal(0, "Menemen", 350, 15, 10, 25))
+        assertEquals(listOf("Menemen", "Tavuk pilav"), Game.recentMeals(s, day1.plusDays(2)).map { it.name })
+        s = Game.toggleFavorite(s, s.day(day1).meals.single())
+        assertEquals(listOf("Menemen"), s.favorites.map { it.name })
+        assertEquals(listOf("Tavuk pilav"), Game.recentMeals(s, day1.plusDays(2)).map { it.name })
+        s = Game.toggleFavorite(s, s.favorites.single())
+        assertTrue(s.favorites.isEmpty())
+    }
+
+    @Test fun evening_reminder_only_in_the_hour_before_nicknames() {
+        var s = base() // nickname hour 20
+        val d = day1
+        assertNull(Reminders.message(s, d.atTime(18, 30)))
+        val msg = Reminders.message(s, d.atTime(19, 10))!!
+        assertTrue(msg, msg.contains("0/4") && msg.contains("20:00") && msg.contains("2 görev"))
+        s = Game.toggleMain(s, d, MainTask.FITNESS, at(d)).state
+        s = Game.toggleMain(s, d, MainTask.SLEEP, at(d)).state
+        assertNull("safe with 2 tasks", Reminders.message(s, d.atTime(19, 10)))
+        assertNull(Reminders.message(base().copy(notifications = NotificationSettings(reminders = false)), d.atTime(19, 10)))
+    }
+
+    @Test fun gym_round_trips_through_firestore_map() {
+        val g = Gym(2, 3, 1, items = listOf(OwnedItem(1, "bench", 0, 1), OwnedItem(2, "wingsuit"), OwnedItem(3, "dumbbell", 4, 0)))
+        val back = UserDoc.gymFromMap(UserDoc.gymToMap(g))!!
+        assertEquals(g.copy(items = g.items.mapIndexed { i, it -> it.copy(uid = i.toLong()) }), back)
+        assertNull(UserDoc.gymFromMap(null))
+        assertTrue(UserDoc.gymFromMap(mapOf("items" to listOf("nope,1,1")))!!.items.isEmpty())
+        // Demo friends get a gym too.
+        assertTrue(FriendSim.gym(Friend(7, "D", Gender.MALE, MascotLook())).items.isNotEmpty())
     }
 }

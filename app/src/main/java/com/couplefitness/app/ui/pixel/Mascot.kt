@@ -84,6 +84,8 @@ fun mascotSprite(look: MascotLook, curse: Curse?, mood: Int, frame: Int): Sprite
         4 -> { s.set(hx + 2, y0 + 1, lighten(skin)); s.set(hx + 3, y0 + 1, lighten(skin)) }
     }
 
+    drawHat(s, look.hat, hx, hw, y0, frame)
+
     // Eyes
     val ey = y0 + 4
     val blink = frame % 14 == 0 || frame % 14 == 1 && mood == 0
@@ -104,6 +106,8 @@ fun mascotSprite(look: MascotLook, curse: Curse?, mood: Int, frame: Int): Sprite
     }
     // Brows for sad mood
     if (mood == 0 && curse == null) { s.set(8, ey - 1, P.OUT); s.set(15, ey - 1, P.OUT) }
+
+    drawGlasses(s, look.glasses, ey, frame)
 
     // Mouth
     val my = y0 + 7
@@ -149,6 +153,60 @@ fun mascotSprite(look: MascotLook, curse: Curse?, mood: Int, frame: Int): Sprite
         if (sp % 2 == 0) sparkle(out, 1, 15)
     }
     return out
+}
+
+/** Hats sit on top of the hair: [hx]/[hw] is the head box, [y0] its top row. */
+private fun drawHat(s: Sprite, hat: Int, hx: Int, hw: Int, y0: Int, frame: Int) {
+    when (hat) {
+        1 -> { // sports cap with a brim
+            s.rect(hx, y0 - 3, hw, 3, P.RED); s.rect(hx + 1, y0 - 4, hw - 2, 1, P.RED)
+            s.rect(hx + hw - 3, y0 - 1, 6, 1, P.DRED); s.set(hx + hw / 2, y0 - 3, P.WHITE)
+        }
+        2 -> { // sweatband
+            s.rect(hx, y0 + 1, hw, 2, P.WHITE)
+            var x = hx + 1; while (x < hx + hw) { s.set(x, y0 + 1, P.RED); x += 3 }
+        }
+        3 -> { // beanie with a bobbing pom-pom
+            s.rect(hx, y0 - 3, hw, 4, P.BLUE); s.rect(hx + 1, y0 - 4, hw - 2, 1, P.BLUE)
+            s.hline(hx, y0 + 1, hw, P.DBLUE)
+            s.disc(hx + hw / 2, y0 - 6 + (frame / 2) % 2, 1, P.WHITE)
+        }
+        4 -> { // viking helmet
+            s.rect(hx, y0 - 3, hw, 4, P.GREY); s.rect(hx + 1, y0 - 4, hw - 2, 1, P.GREY)
+            s.hline(hx, y0 + 1, hw, P.DGREY); s.vline(hx + hw / 2, y0 - 4, 5, P.LGREY)
+            for (side in listOf(hx - 1, hx + hw)) {
+                val dir = if (side < hx) -1 else 1
+                s.set(side, y0 - 2, P.WHITE); s.set(side + dir, y0 - 3, P.WHITE); s.set(side + dir, y0 - 4, P.WHITE); s.set(side + dir * 2, y0 - 5, P.WHITE)
+            }
+        }
+        5 -> { // golden crown with a sparkling jewel
+            s.rect(hx + 1, y0 - 3, hw - 2, 3, P.GOLD)
+            var x = hx + 1; while (x < hx + hw - 1) { s.set(x, y0 - 4, P.GOLD); x += 3 }
+            s.set(hx + hw / 2, y0 - 2, if (frame % 4 == 0) P.WHITE else P.RED)
+        }
+    }
+}
+
+/** Glasses over the eye row [ey] (eyes are at x 8-9 and 14-15). */
+private fun drawGlasses(s: Sprite, glasses: Int, ey: Int, frame: Int) {
+    when (glasses) {
+        1 -> { // sunglasses
+            s.rect(7, ey, 4, 2, P.BLACK); s.rect(13, ey, 4, 2, P.BLACK); s.hline(11, ey, 2, P.BLACK)
+            s.set(if (frame % 6 < 3) 8 else 14, ey, P.WHITE)
+        }
+        2 -> { // thick frames
+            for (x0 in listOf(7, 13)) {
+                s.hline(x0, ey - 1, 4, P.BROWN); s.hline(x0, ey + 2, 4, P.BROWN)
+                s.vline(x0, ey, 2, P.BROWN); s.vline(x0 + 3, ey, 2, P.BROWN)
+            }
+            s.hline(11, ey, 2, P.BROWN)
+        }
+        3 -> { // 8-bit shades
+            s.hline(6, ey, 12, P.BLACK)
+            s.rect(7, ey + 1, 3, 1, P.BLACK); s.rect(14, ey + 1, 3, 1, P.BLACK)
+            s.set(7, ey, P.WHITE); s.set(14, ey, P.WHITE)
+        }
+    }
 }
 
 private fun drawZ(s: Sprite, x: Int, y: Int) {

@@ -15,7 +15,27 @@ object Rules {
     const val NUTRITION_BONUS = 20
     const val MIN_TASKS_FOR_STREAK = 2
     const val CHEST_EVERY_N_DAYS = 3
+    /** Extra points when Health Connect confirms a task. */
+    const val VERIFIED_BONUS = 25
+    /** "8 saat" with a little tolerance for falling asleep. */
+    const val SLEEP_MINUTES = 465
+    const val EXERCISE_MINUTES = 20
 }
+
+fun taskLabel(t: MainTask) = when (t) {
+    MainTask.FITNESS -> "Fitness"
+    MainTask.WATER -> "Su"
+    MainTask.SLEEP -> "Uyku"
+    MainTask.SUGAR -> "Şekersiz gün"
+}
+
+/** One day of Health Connect data; null = no data / no permission. */
+data class HealthDay(
+    val sleepMinutes: Int? = null,
+    val exerciseMinutes: Int? = null,
+    val steps: Int? = null,
+    val waterMl: Int? = null,
+)
 
 data class Targets(val kcal: Int, val protein: Int, val carbs: Int, val fat: Int)
 
@@ -127,9 +147,11 @@ object Game {
         val d = s.day(date)
         val adding = task !in d.mainDone
         val nd = d.copy(mainDone = if (adding) d.mainDone + task else d.mainDone - task)
+        // Unticking a verified task also drops its verification bonus.
+        val unverify = !adding && task in d.verified
         var st = s.copy(
-            days = s.days + (date.key() to nd),
-            points = maxOf(0, s.points + if (adding) Rules.MAIN_TASK_POINTS else -Rules.MAIN_TASK_POINTS),
+            days = s.days + (date.key() to if (unverify) nd.copy(verified = nd.verified - task) else nd),
+            points = maxOf(0, s.points + (if (adding) Rules.MAIN_TASK_POINTS else -Rules.MAIN_TASK_POINTS) - (if (unverify) Rules.VERIFIED_BONUS else 0)),
         )
         val events = mutableListOf<String>()
         if (adding) events += "+${Rules.MAIN_TASK_POINTS} puan"
@@ -175,6 +197,43 @@ object Game {
         return Outcome(st.copy(points = maxOf(0, st.points + delta)), events)
     }
 
+    /**
+     * Applies Health Connect data for [date]: ticks and verifies sleep / exercise / water when the data
+     * shows them done, stores steps and ticks step-based side quests. Never unticks anything.
+     */
+    fun applyHealth(s: AppState, date: LocalDate, h: HealthDay, now: LocalDateTime): Outcome {
+        val p = s.profile ?: return Outcome(s)
+        val confirmed = buildList {
+            if ((h.sleepMinutes ?: 0) >= Rules.SLEEP_MINUTES) add(MainTask.SLEEP)
+            if ((h.exerciseMinutes ?: 0) >= Rules.EXERCISE_MINUTES) add(MainTask.FITNESS)
+            if ((h.waterMl ?: 0) >= waterLitres(p.gender) * 1000 * 0.95) add(MainTask.WATER)
+        }
+        var st = s
+        val events = mutableListOf<String>()
+        for (t in confirmed) {
+            if (t in st.day(date).verified) continue
+            if (t !in st.day(date).mainDone) {
+                val o = toggleMain(st, date, t, now)
+                st = o.state; events += o.events.filterNot { it.startsWith("+") }
+            }
+            val d = st.day(date)
+            st = st.copy(days = st.days + (date.key() to d.copy(verified = d.verified + t)), points = st.points + Rules.VERIFIED_BONUS)
+            events += "✓ ${taskLabel(t)} Health Connect ile doğrulandı (+${Rules.MAIN_TASK_POINTS + Rules.VERIFIED_BONUS})"
+        }
+        val steps = h.steps
+        if (steps != null) {
+            st = st.copy(days = st.days + (date.key() to st.day(date).copy(steps = steps)))
+            for (q in st.sideQuests) {
+                val goal = q.autoSteps ?: continue
+                if (steps >= goal && q.id !in st.day(date).sideDone) {
+                    val o = toggleSide(st, date, q.id)
+                    st = o.state; events += "👣 $steps adım: \"${q.title}\" tamam!"
+                }
+            }
+        }
+        return Outcome(st, events)
+    }
+
     /** Pays the daily +20 nutrition bonus for finished days (any day before [today]). */
     fun settlePastDays(s: AppState, today: LocalDate): Outcome {
         val p = s.profile ?: return Outcome(s)
@@ -203,8 +262,35 @@ object Game {
         return s.copy(days = s.days + (date.key() to d.copy(meals = d.meals.filterNot { it.id == mealId })))
     }
 
-    fun addSideQuest(s: AppState, title: String, timesPerWeek: Int): AppState =
-        s.copy(sideQuests = s.sideQuests + SideQuest(s.nextId, title.trim(), timesPerWeek.coerceIn(1, 7)), nextId = s.nextId + 1)
+    fun addSideQuest(s: AppState, title: String, timesPerWeek: Int, autoSteps: Int? = null): AppState =
+        s.copy(sideQuests = s.sideQuests + SideQuest(s.nextId, title.trim(), timesPerWeek.coerceIn(1, 7), autoSteps?.takeIf { it > 0 }), nextId = s.nextId + 1)
+
+    // ---- Meal shortcuts ----
+
+    fun toggleFavorite(s: AppState, meal: Meal): AppState =
+        if (s.favorites.any { it.name == meal.name }) s.copy(favorites = s.favorites.filterNot { it.name == meal.name })
+        else s.copy(favorites = (listOf(meal.copy(id = 0)) + s.favorites).take(12))
+
+    /** Distinct meals of the last [days] days, newest first, without favourites. */
+    fun recentMeals(s: AppState, today: LocalDate, days: Int = 14, limit: Int = 6): List<Meal> {
+        val fav = s.favorites.map { it.name }.toSet()
+        return (0 until days).flatMap { s.day(today.minusDays(it.toLong())).meals.reversed() }
+            .distinctBy { it.name }.filterNot { it.name in fav }.take(limit)
+    }
+
+    // ---- Mascot cosmetics ----
+
+    fun buyCosmetic(s: AppState, id: String): Outcome {
+        val def = Cosmetics.byId(id) ?: return Outcome(s)
+        if (id in s.cosmetics) return Outcome(s)
+        if (s.points < def.price) return Outcome(s, listOf("Yeterli puan yok"))
+        val p = s.profile
+        val look = p?.look?.let { if (def.slot == Cosmetics.Slot.HAT) it.copy(hat = def.index) else it.copy(glasses = def.index) }
+        return Outcome(
+            s.copy(points = s.points - def.price, cosmetics = s.cosmetics + id, profile = p?.copy(look = look!!)),
+            listOf("${def.name} alındı ve maskotuna takıldı!"),
+        )
+    }
 
     fun removeSideQuest(s: AppState, id: Long) = s.copy(sideQuests = s.sideQuests.filterNot { it.id == id })
 
@@ -326,10 +412,10 @@ object Game {
             val existing = st.friends.firstOrNull { it.remoteUid == r.uid }
             st = if (existing != null) {
                 st.copy(friends = st.friends.map {
-                    if (it.remoteUid == r.uid) it.copy(name = r.name, gender = r.gender, look = r.look, remoteDays = r.days) else it
+                    if (it.remoteUid == r.uid) it.copy(name = r.name, gender = r.gender, look = r.look, remoteDays = r.days, remoteVerified = r.verified, remoteGym = r.gym) else it
                 })
             } else {
-                st.copy(friends = st.friends + Friend(st.nextId, r.name, r.gender, r.look, remoteUid = r.uid, remoteDays = r.days), nextId = st.nextId + 1)
+                st.copy(friends = st.friends + Friend(st.nextId, r.name, r.gender, r.look, remoteUid = r.uid, remoteDays = r.days, remoteVerified = r.verified, remoteGym = r.gym), nextId = st.nextId + 1)
             }
         }
         return st
@@ -340,6 +426,11 @@ object Game {
         (0 until days).map { today.minusDays(it.toLong()) }
             .mapNotNull { d -> s.days[d.key()]?.mainDone?.takeIf { it.isNotEmpty() }?.let { d.key() to it } }
             .toMap()
+
+    fun recentVerified(s: AppState, today: LocalDate, days: Int = 30): Map<String, Set<MainTask>> =
+        (0 until days).map { today.minusDays(it.toLong()) }
+            .mapNotNull { d -> s.days[d.key()]?.verified?.takeIf { it.isNotEmpty() }?.let { d.key() to it } }
+            .toMap()
 }
 
 /** A friend's profile and recent days as stored in the cloud. */
@@ -349,11 +440,17 @@ data class RemoteUser(
     val gender: Gender,
     val look: MascotLook,
     val days: Map<String, Set<MainTask>>,
+    val verified: Map<String, Set<MainTask>> = emptyMap(),
+    val gym: Gym? = null,
 )
 
 /** Real friends report their own ticks; demo friends are simulated. */
 fun friendDone(f: Friend, date: LocalDate, now: LocalDateTime): Set<MainTask> =
     if (f.remoteUid != null) f.remoteDays[date.key()].orEmpty() else FriendSim.mainDone(f, date, now)
+
+fun friendVerified(f: Friend, date: LocalDate): Set<MainTask> = f.remoteVerified[date.key()].orEmpty()
+
+fun friendGym(f: Friend): Gym? = if (f.remoteUid != null) f.remoteGym else FriendSim.gym(f)
 
 /**
  * Stand-in for friend sync (demo friends). Without a backend we cannot read a friend's real check-ins,
@@ -371,5 +468,22 @@ object FriendSim {
             if (doesIt && (date.isBefore(now.toLocalDate()) || now.hour >= hour)) done += t
         }
         return done
+    }
+
+    /** A small deterministic gym so demo friends can be visited too. */
+    fun gym(f: Friend): Gym {
+        val rnd = Random(f.id * 7_919L)
+        val pool = Catalog.items.filter { it.rarity == Rarity.COMMON || it.rarity == Rarity.RARE }
+        val level = rnd.nextInt(2)
+        val (cols, _) = Catalog.gridFor(level)
+        val items = mutableListOf<OwnedItem>()
+        var x = 0; var y = 1
+        repeat(3 + rnd.nextInt(4)) { i ->
+            val def = pool[rnd.nextInt(pool.size)]
+            if (x + def.width > cols) { x = 0; y++ }
+            items += OwnedItem(i.toLong(), def.id, x, y); x += def.width + rnd.nextInt(2)
+        }
+        if (rnd.nextDouble() < 0.5) items += OwnedItem(99, Catalog.byRarity(Rarity.EXTREME).let { it[rnd.nextInt(it.size)] }.id)
+        return Gym(level, rnd.nextInt(Catalog.wallColors.size), rnd.nextInt(Catalog.floorColors.size), items = items)
     }
 }

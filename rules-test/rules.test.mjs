@@ -3,7 +3,7 @@
 import { test, before, after, beforeEach } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, deleteDoc, addDoc, collection, getDocs } from 'firebase/firestore';
 
 let env;
 before(async () => {
@@ -47,4 +47,22 @@ test('inbox: only the sender writes their own entry, only the owner reads/clears
   await assertSucceeds(getDoc(doc(me(), 'users/alice/incoming/bob')));
   await assertSucceeds(deleteDoc(doc(me(), 'users/alice/incoming/bob')));
   await assertFails(setDoc(doc(other(), 'users/alice/incoming/bob'), { removed: 'yes' }));
+});
+
+test('verified ticks and gym can be published, within limits', async () => {
+  const gym = { level: 1, wall: 2, floor: 0, items: ['bench,0,1', 'wingsuit'] };
+  await assertSucceeds(setDoc(doc(me(), 'users/alice'), { ...profile, verified: { '2026-12-04': ['SLEEP'] }, gym }));
+  await assertSucceeds(setDoc(doc(me(), 'users/alice'), { ...profile, gym: null }));
+  await assertFails(setDoc(doc(me(), 'users/alice'), { ...profile, gym: { ...gym, items: Array(81).fill('dumbbell') } }));
+});
+
+test('pokes: signed with own uid, only the owner reads/clears', async () => {
+  await assertSucceeds(addDoc(collection(other(), 'users/alice/pokes'), { from: 'bob', emoji: '👉' }));
+  await assertFails(addDoc(collection(other(), 'users/alice/pokes'), { from: 'carol', emoji: '👉' }));   // impersonation
+  await assertFails(addDoc(collection(other(), 'users/alice/pokes'), { from: 'bob', emoji: 'x'.repeat(30) }));
+  await assertFails(addDoc(collection(other(), 'users/alice/pokes'), { from: 'bob', emoji: '👉', spam: 1 }));
+  await assertFails(addDoc(collection(anon(), 'users/alice/pokes'), { from: 'bob', emoji: '👉' }));
+  await assertFails(getDocs(collection(other(), 'users/alice/pokes')));
+  const snap = await assertSucceeds(getDocs(collection(me(), 'users/alice/pokes')));
+  await assertSucceeds(deleteDoc(snap.docs[0].ref));
 });

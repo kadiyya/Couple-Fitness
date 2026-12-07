@@ -18,7 +18,9 @@ import androidx.compose.ui.unit.sp
 import com.couplefitness.app.data.AppState
 import com.couplefitness.app.data.MainTask
 import com.couplefitness.app.domain.*
+import com.couplefitness.app.ui.MascotBox
 import com.couplefitness.app.ui.StatChip
+import androidx.compose.ui.platform.testTag
 import com.couplefitness.app.ui.pixel.ItemSprites
 import com.couplefitness.app.ui.pixel.SpriteImage
 import com.couplefitness.app.ui.theme.PixelPanel
@@ -76,11 +78,15 @@ fun CalendarScreen(state: AppState, now: LocalDateTime) {
                 }
             }
         }
+        if (state.friends.isNotEmpty()) Leaderboard(state, now)
         val d = state.day(selected)
         PixelPanel(Modifier.fillMaxWidth(), color = Retro.panel2) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("${selected.dayOfMonth} ${months[selected.monthValue - 1]}", fontWeight = FontWeight.Bold)
-                MainTask.entries.forEach { t -> Text((if (t in d.mainDone) "✅ " else "⬜ ") + mainTaskTitle(t, profile.gender), fontSize = 12.sp) }
+                MainTask.entries.forEach { t ->
+                    Text((if (t in d.mainDone) "✅ " else "⬜ ") + mainTaskTitle(t, profile.gender) + if (t in d.verified) " ✓" else "", fontSize = 12.sp)
+                }
+                d.steps?.let { Text("👣 $it adım", fontSize = 12.sp, color = Retro.dim) }
                 if (d.sideDone.isNotEmpty()) Text("Yan görevler: " + state.sideQuests.filter { it.id in d.sideDone }.joinToString { it.title }, fontSize = 12.sp, color = Retro.dim)
                 val tot = d.totals()
                 if (tot.kcal > 0) Text("Beslenme: ${tot.kcal} kcal" + if (d.nutritionBonusPaid) " ⭐ +20" else "", fontSize = 12.sp, color = Retro.dim)
@@ -117,5 +123,31 @@ private fun DayCell(state: AppState, date: LocalDate, today: LocalDate, selected
         Text("${date.dayOfMonth}", fontSize = 12.sp, color = if (n >= 2) Retro.outline else Retro.ink, fontWeight = FontWeight.Bold)
         d?.chestEarned?.let { SpriteImage(ItemSprites.chest(it), Modifier.size(14.dp).align(Alignment.TopEnd)) }
         if (d?.nutritionBonusPaid == true) Text("★", Modifier.align(Alignment.BottomStart).padding(1.dp), fontSize = 9.sp, color = Retro.outline)
+    }
+}
+
+@Composable
+private fun Leaderboard(state: AppState, now: LocalDateTime) {
+    val rows = weeklyLeaderboard(state, now)
+    PixelPanel(Modifier.fillMaxWidth().testTag("leaderboard")) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("BU HAFTANIN SIRALAMASI", fontWeight = FontWeight.Bold)
+            rows.forEachIndexed { i, r ->
+                Row(
+                    Modifier.fillMaxWidth().background(if (r.isMe) Retro.panel2 else Color.Transparent).padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(listOf("🥇", "🥈", "🥉").getOrElse(i) { "${i + 1}." }, Modifier.width(30.dp), fontSize = 16.sp)
+                    MascotBox(r.look, null, 1, "", 34.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(r.name + if (r.isMe) " (sen)" else "", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text("${r.tasks} görev" + if (r.verified > 0) " · ${r.verified} ✓" else "", fontSize = 11.sp, color = Retro.dim)
+                    }
+                    Text("${r.score}", color = Retro.gold, fontWeight = FontWeight.Bold)
+                }
+            }
+            Text("Pazartesiden beri tamamlanan görevler; Health Connect ile doğrulananlar +${Rules.VERIFIED_BONUS}.", fontSize = 10.sp, color = Retro.dim)
+        }
     }
 }

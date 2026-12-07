@@ -22,16 +22,30 @@ class FakeBackend {
     val users = mutableMapOf<String, Map<String, Any?>>()
     val codes = mutableMapOf<String, String>()
     val incoming = mutableMapOf<String, MutableMap<String, Boolean>>() // to -> (from -> removed)
+    val pokes = mutableMapOf<String, MutableList<Pair<String, String>>>() // to -> [(from, emoji)]
+    /** Google account → uid that owns it. */
+    val google = mutableMapOf<String, String>()
     private val listeners = mutableListOf<() -> Unit>()
     var writes = 0
     fun fire() = listeners.toList().forEach { it() }
     fun listen(l: () -> Unit): Closeable { listeners += l; l(); return Closeable { listeners -= l } }
 }
 
-class FakeSync(private val b: FakeBackend, private val uid: String, private val rnd: Random) : FriendSync {
+class FakeSync(private val b: FakeBackend, private var uid: String, private val rnd: Random) : FriendSync {
     override suspend fun connect() = uid
+    override val webClientId = "web-client"
+    override suspend fun linkGoogle(idToken: String): GoogleLink {
+        val owner = b.google.getOrPut(idToken) { uid }
+        uid = owner
+        return GoogleLink(owner, "$idToken@gmail.com")
+    }
+    override suspend fun poke(uid: String, emoji: String) {
+        b.pokes.getOrPut(uid) { mutableListOf() } += this.uid to emoji
+        b.fire()
+    }
     override suspend fun ensureFriendCode(existing: String?): String {
         if (existing != null && b.codes[existing] == uid) return existing
+        b.codes.entries.firstOrNull { it.value == uid }?.let { return it.key } // like reading users/{uid}.code
         while (true) {
             val c = FriendCodes.generate(rnd)
             if (c !in b.codes) { b.codes[c] = uid; return c }
@@ -59,7 +73,9 @@ class FakeSync(private val b: FakeBackend, private val uid: String, private val 
         onFriends: (List<RemoteUser>) -> Unit,
         onIncoming: (List<String>, List<String>) -> Unit,
         onError: (String) -> Unit,
+        onPoke: (String, String) -> Unit,
     ): Closeable = b.listen {
+        b.pokes[uid]?.let { list -> val copy = list.toList(); list.clear(); copy.forEach { (f, e) -> onPoke(f, e) } }
         val inbox = b.incoming[uid]
         if (!inbox.isNullOrEmpty()) {
             val copy = inbox.toMap(); inbox.clear()
@@ -174,5 +190,62 @@ class SyncTest {
         val err = runCatching { FirebaseConfig.parse(json, "com.wrong") }.exceptionOrNull()
         assertTrue(err is SyncException && err.message!!.contains("paket adıyla"))
         assertTrue(runCatching { FirebaseConfig.parse("not json", "p") }.exceptionOrNull() is SyncException)
+    }
+
+    @Test fun pokes_gyms_and_verified_ticks_reach_friends() {
+        val b = FakeBackend()
+        val gurhan = phone(b, "u-gurhan", "Gürhan", Gender.MALE)
+        val yagmur = phone(b, "u-yagmur", "Yağmur", Gender.FEMALE)
+        idle()
+        yagmur.addFriendByCode((gurhan.syncStatus.value as SyncStatus.Online).code)
+        idle()
+
+        // Poke: arrives as a message + a bubble over the sender's mascot.
+        val fOnG = gurhan.state.value.friends.single()
+        yagmur.poke(yagmur.state.value.friends.single().id, "👉")
+        idle(500)
+        assertTrue(gurhan.toasts.value.any { it.contains("Yağmur seni dürttü") })
+        assertEquals("👉", gurhan.bubbles.value[fOnG.id])
+        idle(9000)
+        assertNull("bubble fades", gurhan.bubbles.value[fOnG.id])
+
+        // Health-verified tasks and the gym are visible to friends.
+        val today = now.toLocalDate()
+        // Gürhan's phone, now with Health Connect data:
+        val m = AppModel(null, gurhan.state.value, clock = { now }, syncFactory = { FakeSync(b, "u-gurhan", Random(1)) },
+            health = object : com.couplefitness.app.health.HealthSource {
+                override fun available() = true
+                override suspend fun hasPermissions() = true
+                override suspend fun read(date: java.time.LocalDate) = if (date == today) HealthDay(480, 45, 9000, 2600) else HealthDay()
+            })
+        idle()
+        m.setHealthConnect(true)
+        idle()
+        assertEquals(setOf(MainTask.SLEEP, MainTask.FITNESS, MainTask.WATER), m.state.value.day(today).verified)
+        m.buyItem("dumbbell")
+        idle()
+        val seen = yagmur.state.value.friends.single()
+        assertEquals(setOf(MainTask.SLEEP, MainTask.FITNESS, MainTask.WATER), friendVerified(seen, today))
+        assertEquals(listOf("dumbbell"), friendGym(seen)!!.items.map { it.itemId })
+    }
+
+    @Test fun google_link_keeps_account_and_code_after_reinstall() {
+        val b = FakeBackend()
+        val a = phone(b, "u-anon1", "Ali", Gender.MALE)
+        idle()
+        val code = (a.syncStatus.value as SyncStatus.Online).code
+        a.linkGoogle("ali")
+        idle()
+        assertEquals("ali@gmail.com", a.state.value.sync.googleEmail)
+        assertEquals("u-anon1", a.state.value.sync.uid)
+
+        // Reinstall: new anonymous uid and empty local state, then sign in with the same Google account.
+        val fresh = phone(b, "u-anon2", "Ali", Gender.MALE)
+        idle()
+        assertNotEquals(code, (fresh.syncStatus.value as SyncStatus.Online).code)
+        fresh.linkGoogle("ali")
+        idle()
+        assertEquals("u-anon1", fresh.state.value.sync.uid)
+        assertEquals(SyncStatus.Online(code), fresh.syncStatus.value)
     }
 }

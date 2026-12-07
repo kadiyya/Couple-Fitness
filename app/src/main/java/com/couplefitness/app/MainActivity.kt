@@ -17,7 +17,20 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import com.couplefitness.app.ai.AiException
+import com.couplefitness.app.ai.FirebaseMealAi
+import com.couplefitness.app.ai.MealAi
+import com.couplefitness.app.data.AiProvider
 import com.couplefitness.app.data.Store
+import com.couplefitness.app.health.HealthConnectSource
+import com.couplefitness.app.notify.Notifier
+import com.couplefitness.app.notify.ReminderWorker
+import com.couplefitness.app.sync.FirebaseApps
 import com.couplefitness.app.sync.FirebaseFriendSync
 import com.couplefitness.app.ui.screens.*
 import com.couplefitness.app.ui.theme.Retro
@@ -29,13 +42,33 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val file = File(filesDir, "state.json")
+        val ctx = applicationContext
+        Notifier.createChannels(ctx)
+        ReminderWorker.schedule(ctx)
         setContent {
-            val model: AppModel = viewModel {
-                AppModel(Store(file), syncFactory = { cfg -> FirebaseFriendSync(applicationContext, cfg) })
+            model = viewModel {
+                AppModel(
+                    Store(file),
+                    aiFactory = { ai, cfg ->
+                        if (ai.provider == AiProvider.GOOGLE) {
+                            if (cfg.isBlank()) throw AiException("Google (Gemini) için önce Profil → Firebase / Google bağlantısını kur.")
+                            FirebaseMealAi(FirebaseApps.get(ctx, cfg), ai.geminiModel.ifBlank { "gemini-2.5-flash" })
+                        } else MealAi.from(ai)
+                    },
+                    syncFactory = { cfg -> FirebaseFriendSync(ctx, cfg) },
+                    builtInFirebaseConfig = BuildConfig.FIREBASE_CONFIG,
+                    health = HealthConnectSource(ctx),
+                    notifier = { title, text -> Notifier.post(ctx, (System.currentTimeMillis() % 100000).toInt() + 10, title, text, friends = true) },
+                )
             }
-            RetroTheme { App(model) }
+            RetroTheme { App(model!!) }
         }
     }
+
+    private var model: AppModel? = null
+
+    override fun onStart() { super.onStart(); model?.inForeground = true }
+    override fun onStop() { super.onStop(); model?.inForeground = false }
 }
 
 enum class Tab(val label: String, val icon: ImageVector) {
@@ -54,7 +87,15 @@ fun App(model: AppModel, startTab: Tab = Tab.HOME) {
     var tab by rememberSaveable { mutableStateOf(startTab) }
     val snackbar = remember { SnackbarHostState() }
 
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.settle() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.settle(); model.syncHealth() }
+    // Ask once per launch for notification permission (Android 13+) while reminders are on.
+    val ctx = LocalContext.current
+    val askNotif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(state.profile != null) {
+        if (state.profile != null && state.notifications.reminders && Build.VERSION.SDK_INT >= 33 && !Notifier.canPost(ctx)) {
+            askNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     LaunchedEffect(toasts.firstOrNull()) {
         val t = toasts.firstOrNull() ?: return@LaunchedEffect
         snackbar.showSnackbar(t, duration = SnackbarDuration.Short)

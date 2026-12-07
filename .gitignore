@@ -8,3 +8,4 @@ captures/
 .kotlin/
 firestore-debug.log
 *-debug.log
+app/google-services.json
