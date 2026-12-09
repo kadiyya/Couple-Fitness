@@ -69,7 +69,11 @@ class FirebaseEmulatorTest {
         val incoming = mutableListOf<String>()
         val removed = mutableListOf<String>()
         val pokes = mutableListOf<Pair<String, String>>()
-        val inbox = a.observe(emptyList(), {}, { add, rem -> incoming += add; removed += rem }, { fail(it) }) { f, e -> pokes += f to e }
+        var visitors: List<com.couplefitness.app.gym.Visitor> = emptyList()
+        val inbox = a.observe(
+            emptyList(), {}, { add, rem -> incoming += add; removed += rem }, { fail(it) },
+            onPoke = { f, e -> pokes += f to e }, onVisitors = { visitors = it },
+        )
         val found = io { b.addByCode(codeA.lowercase()) }
         assertEquals(RemoteUser(uidA, "Gürhan", Gender.MALE, MascotLook(1, 2, 3, 4), mapOf(today to setOf(MainTask.FITNESS))), found)
         waitFor("incoming add") { uidB in incoming }
@@ -90,6 +94,15 @@ class FirebaseEmulatorTest {
         io { b.poke(uidA, "💪") }
         waitFor("poke") { pokes.isNotEmpty() }
         assertEquals(listOf(uidB to "💪"), pokes)
+
+        // B opens A's gym: A sees B walking around in it, until B leaves.
+        io { b.setVisiting(uidA, "Yağmur", MascotLook(hair = 3)) }
+        waitFor("visitor") { visitors.singleOrNull()?.uid == uidB }
+        assertEquals("Yağmur", visitors.single().name)
+        assertEquals(3, visitors.single().look.hair)
+        assertTrue(kotlin.math.abs(visitors.single().seenAt - System.currentTimeMillis()) < 60_000)
+        io { b.setVisiting(null, "Yağmur", MascotLook()) }
+        waitFor("visitor left") { visitors.isEmpty() }
 
         // Unfriend reaches A's inbox.
         io { b.unfriend(uidA) }

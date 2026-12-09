@@ -9,6 +9,7 @@ import com.couplefitness.app.ai.MealAi
 import com.couplefitness.app.data.*
 import com.couplefitness.app.domain.*
 import com.couplefitness.app.health.HealthSource
+import com.couplefitness.app.gym.Visitor
 import com.couplefitness.app.sync.FriendSync
 import com.couplefitness.app.sync.MyPublicData
 import com.couplefitness.app.sync.SyncException
@@ -38,6 +39,9 @@ sealed interface SyncStatus {
     data class Failed(val message: String) : SyncStatus
 }
 
+const val VISITOR_TTL_MS = 90_000L
+const val VISITOR_HEARTBEAT_MS = 30_000L
+
 class AppModel(
     private val store: Store?,
     initial: AppState? = null,
@@ -52,6 +56,8 @@ class AppModel(
     private val health: HealthSource? = null,
     /** Posts a system notification (title, text) when the app is in the background. */
     private val notifier: ((String, String) -> Unit)? = null,
+    /** Sandbox edition: everything unlocked, lots of points. */
+    val sandbox: Boolean = false,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(initial ?: store?.load() ?: AppState())
@@ -84,6 +90,17 @@ class AppModel(
     private val _lastHealth = MutableStateFlow<HealthDay?>(null)
     val lastHealth: StateFlow<HealthDay?> = _lastHealth.asStateFlow()
 
+    /** Real players looking at my gym (from the cloud) and demo friends dropping by. */
+    private val remoteVisitors = MutableStateFlow<List<Visitor>>(emptyList())
+    private val demoVisitors = MutableStateFlow<List<Visitor>>(emptyList())
+    private val _visitors = MutableStateFlow<List<Visitor>>(emptyList())
+    val myGymVisitors: StateFlow<List<Visitor>> = _visitors.asStateFlow()
+    private var gymJob: Job? = null
+    private var visitJob: Job? = null
+
+    /** Wall-clock time for presence freshness (overridable in tests). */
+    var nowMs: () -> Long = { System.currentTimeMillis() }
+
     /** The Firebase config in use: pasted by the user, else the one built into the app. */
     val firebaseConfig: String get() = _state.value.sync.firebaseConfig.ifBlank { builtInFirebaseConfig }
 
@@ -91,6 +108,7 @@ class AppModel(
         // Old installs defaulted to Claude; without a key, switch them to the key-less Google option.
         _state.value.ai.let { if (it.provider != AiProvider.GOOGLE && it.claudeKey.isBlank() && it.geminiKey.isBlank()) _state.value = _state.value.copy(ai = it.copy(provider = AiProvider.GOOGLE)) }
         settle()
+        applySandbox()
         if (firebaseConfig.isNotBlank()) startSync()
     }
 
@@ -212,7 +230,59 @@ class AppModel(
             onIncoming = { added, removed -> onIncoming(added, removed) },
             onError = { toast(it) },
             onPoke = { from, emoji -> onPoke(from, emoji) },
+            onVisitors = { v -> remoteVisitors.value = v; refreshVisitors() },
         )
+    }
+
+    // ---- Gym visitors (live presence) ----
+
+    private fun refreshVisitors() {
+        val now = nowMs()
+        val fresh = remoteVisitors.value.filter { it.seenAt == 0L || now - it.seenAt < VISITOR_TTL_MS }
+        val names = _state.value.friends.filter { it.remoteUid != null }.associate { it.remoteUid to it.name }
+        _visitors.value = fresh.map { v -> names[v.uid]?.let { v.copy(name = it) } ?: v } + demoVisitors.value
+    }
+
+    /**
+     * Call while my gym is on screen. Drops stale presence and lets demo friends wander in now and then,
+     * so the feature is visible without a second phone.
+     */
+    fun gymOpened(open: Boolean) {
+        gymJob?.cancel()
+        if (!open) { demoVisitors.value = emptyList(); refreshVisitors(); return }
+        gymJob = viewModelScope.launch {
+            var t = 0
+            while (true) {
+                delay(5000); t++
+                val demo = _state.value.friends.filter { it.remoteUid == null }
+                val cur = demoVisitors.value
+                if (cur.isNotEmpty() && rnd.nextDouble() < 0.12) demoVisitors.value = cur.drop(1)
+                else if (demo.isNotEmpty() && cur.size < 2 && (t == 1 || rnd.nextDouble() < 0.2)) {
+                    val f = demo[rnd.nextInt(demo.size)]
+                    if (cur.none { it.uid == "demo-${f.id}" }) demoVisitors.value = cur + Visitor("demo-${f.id}", f.name, f.look)
+                }
+                refreshVisitors()
+            }
+        }
+    }
+
+    /** I'm looking at [friend]'s gym (null = left). Real friends see me in their gym while this runs. */
+    fun visitFriendGym(friend: Friend?) {
+        visitJob?.cancel()
+        val sy = sync
+        val p = _state.value.profile ?: return
+        val uid = friend?.remoteUid
+        visitJob = viewModelScope.launch {
+            try {
+                if (uid == null) { sy?.setVisiting(null, p.name, p.look); return@launch }
+                while (true) {
+                    sy?.setVisiting(uid, p.name, p.look)
+                    delay(VISITOR_HEARTBEAT_MS)
+                }
+            } catch (_: SyncException) {
+                // Presence is best-effort.
+            }
+        }
     }
 
     private fun onFriends(users: List<RemoteUser>) {
@@ -300,9 +370,24 @@ class AppModel(
 
     // ---- Onboarding / profile ----
 
+    private fun applySandbox() {
+        val s = _state.value
+        if (sandbox && s.profile != null && !s.sandboxApplied) {
+            commit(Sandbox.unlockAll(s, rnd))
+            toast("Sandbox: 9.999.999 puan ve her şey açık!")
+        }
+    }
+
+    /** Sandbox only: points back to the top, plus a few gold chests. */
+    fun sandboxRefill() { if (sandbox) commit(Sandbox.refill(_state.value)) }
+
+    /** Places all stored equipment automatically. */
+    fun autoArrangeGym() = commit(Sandbox.autoArrange(_state.value))
+
     fun saveProfile(p: Profile) {
         val first = _state.value.profile == null
         commit(_state.value.copy(profile = p))
+        applySandbox()
         if (first && sync == null) startSync()
     }
 

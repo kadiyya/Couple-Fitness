@@ -49,6 +49,42 @@ class Sprite(val w: Int, val h: Int) {
         for (yy in -r..r) for (xx in -r..r) if (xx * xx + yy * yy <= r * r + r / 2) set(cx + xx, cy + yy, c)
     }
 
+    /** A [t]-pixel thick line (the extra pixels go right and down). */
+    fun thick(x0: Int, y0: Int, x1: Int, y1: Int, c: Long, t: Int = 2) {
+        for (o in 0 until t) { line(x0 + o, y0, x1 + o, y1, c); if (t > 2) line(x0, y0 + o, x1, y1 + o, c) }
+    }
+
+    /** Copies the opaque pixels of [src] with its top-left at ([ox], [oy]). */
+    fun blit(src: Sprite, ox: Int, oy: Int, alpha: Boolean = false) {
+        for (y in 0 until src.h) for (x in 0 until src.w) {
+            val c = src.px[y * src.w + x]
+            if (c == 0L) continue
+            if (alpha) { val tx = ox + x; val ty = oy + y; if (tx in 0 until w && ty in 0 until h) set(tx, ty, blend(this[tx, ty], c)) } else set(ox + x, oy + y, c)
+        }
+    }
+
+    fun flipH(): Sprite {
+        val o = Sprite(w, h)
+        for (y in 0 until h) for (x in 0 until w) o.px[y * w + x] = px[y * w + (w - 1 - x)]
+        return o
+    }
+
+    /** Rotated 90° clockwise (top goes right). */
+    fun rotateCW(): Sprite {
+        val o = Sprite(h, w)
+        for (y in 0 until h) for (x in 0 until w) o.set(h - 1 - y, x, px[y * w + x])
+        return o
+    }
+
+    /** Fills every pixel with [c] (pass 0 to clear). */
+    fun fill(c: Long) { px.fill(c) }
+
+    /** Lowest row that has an opaque pixel, or -1. */
+    fun bottomRow(): Int {
+        for (y in h - 1 downTo 0) for (x in 0 until w) if (px[y * w + x] != 0L) return y
+        return -1
+    }
+
     /** Adds a dark outline around every opaque pixel (on transparent neighbours). */
     fun outlined(c: Long = P.OUT): Sprite {
         val out = Sprite(w, h)
@@ -63,6 +99,19 @@ class Sprite(val w: Int, val h: Int) {
 }
 
 fun sprite(w: Int, h: Int, block: Sprite.() -> Unit): Sprite = Sprite(w, h).apply(block)
+
+/** Alpha-blends [top] (which may be translucent) over the opaque-or-empty [bottom]. */
+fun blend(bottom: Long, top: Long): Long {
+    val a = ((top ushr 24) and 0xFF).toInt()
+    if (a >= 255 || bottom == 0L) return top
+    if (a == 0) return bottom
+    fun ch(v: Long, sh: Int) = ((v shr sh) and 0xFF).toInt()
+    fun m(sh: Int) = ((ch(bottom, sh) * (255 - a) + ch(top, sh) * a) / 255).toLong()
+    return 0xFF000000L or (m(16) shl 16) or (m(8) shl 8) or m(0)
+}
+
+/** Same color with alpha [a] (0–255), for [Sprite.blit] with alpha. */
+fun withAlpha(c: Long, a: Int): Long = (c and 0xFFFFFFL) or (a.toLong() shl 24)
 
 /** Shared 8-bit palette. */
 object P {

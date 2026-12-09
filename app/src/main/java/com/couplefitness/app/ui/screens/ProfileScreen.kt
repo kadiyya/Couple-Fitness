@@ -44,6 +44,18 @@ fun ProfileScreen(model: AppModel, state: AppState) {
     var confirmReset by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("PROFİL", style = MaterialTheme.typography.titleLarge, color = Retro.gold)
+        if (model.sandbox) {
+            PixelPanel(Modifier.fillMaxWidth().testTag("sandboxPanel"), color = Retro.panel2, border = Retro.gold) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("🧪 SANDBOX SÜRÜMÜ", fontWeight = FontWeight.Bold, color = Retro.gold)
+                    Text("Her şey açık: tüm aksesuarlar, en büyük salon, her eşya, tüm renkler ve rozetler. Puanın bitmez.", fontSize = 12.sp, color = Retro.dim)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button({ model.sandboxRefill() }) { Text("Puanı doldur") }
+                        OutlinedButton({ model.autoArrangeGym() }) { Text("Salonu diz") }
+                    }
+                }
+            }
+        }
 
         PixelPanel(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {

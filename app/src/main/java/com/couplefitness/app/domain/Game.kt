@@ -374,7 +374,7 @@ object Game {
         if (def.isExtreme) return false
         val (cols, rows) = Catalog.gridFor(g.level)
         if (x < 0 || y < 0 || y >= rows || x + def.width > cols) return false
-        val occ = occupied(g, uid)
+        val occ = occupied(g, uid) + Catalog.doorFor(g.level)
         return (0 until def.width).none { (x + it to y) in occ }
     }
 

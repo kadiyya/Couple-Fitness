@@ -5,7 +5,7 @@ import com.couplefitness.app.ai.MealPrompt
 import com.couplefitness.app.data.*
 import com.couplefitness.app.domain.*
 import com.couplefitness.app.ui.pixel.ItemSprites
-import com.couplefitness.app.ui.pixel.mascotSprite
+import com.couplefitness.app.ui.pixel.*
 import com.couplefitness.app.notify.Reminders
 import com.couplefitness.app.sync.UserDoc
 import org.junit.Assert.*
@@ -184,9 +184,19 @@ class GameTest {
     }
 
     @Test fun sprites_render_for_every_state_and_item() {
-        for (c in listOf(null) + Curse.entries) for (mood in 0..2) for (f in 0..15) {
-            val sp = mascotSprite(MascotLook(hairStyle = f % 5), c, mood, f)
-            assertTrue(sp.px.count { it != 0L } > 150)
+        for (a in Activity.entries) for (fat in listOf(false, true)) for (f in 0..15) {
+            val sp = Characters.get(MascotLook(hairStyle = f % 5, hat = f % 6, glasses = f % 4), fat, poseFor(a, f), f)
+            assertTrue("$a $f", sp.px.count { it != 0L } > 150)
+        }
+        // Every curse and mood has a playlist, and scenes render a full frame.
+        for (c in listOf(null) + Curse.entries) for (hour in listOf(3, 12, 18, 22)) {
+            val acts = activitiesFor(setOf(MainTask.WATER), c, hour)
+            assertTrue(acts.isNotEmpty())
+            for (a in acts) {
+                val scene = Sprite(112, 60)
+                renderScene(scene, MascotLook(), c, a, 5, 1, hour)
+                assertTrue("$a", scene.px.all { it != 0L })
+            }
         }
         for (it in Catalog.items) {
             val sp = ItemSprites.of(it.id)
@@ -273,8 +283,8 @@ class GameTest {
         assertEquals("Yeterli puan yok", Game.buyCosmetic(s, "hat:5").events.single())
         for (c in Cosmetics.all) for (f in 0..7) {
             val look = if (c.slot == Cosmetics.Slot.HAT) MascotLook(hat = c.index) else MascotLook(glasses = c.index)
-            val plain = mascotSprite(MascotLook(), null, 1, f).px
-            assertFalse(c.name, plain.contentEquals(mascotSprite(look, null, 1, f).px))
+            val plain = Characters.get(MascotLook(), false, Pose(), f).px
+            assertFalse(c.name, plain.contentEquals(Characters.get(look, false, Pose(), f).px))
         }
     }
 

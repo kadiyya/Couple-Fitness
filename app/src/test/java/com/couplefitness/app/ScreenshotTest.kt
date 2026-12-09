@@ -10,6 +10,8 @@ import com.couplefitness.app.ai.MealAi
 import com.couplefitness.app.data.*
 import com.couplefitness.app.domain.*
 import com.couplefitness.app.ui.theme.LocalAnimate
+import com.couplefitness.app.ui.pixel.Activity
+import androidx.compose.foundation.layout.fillMaxWidth
 import com.couplefitness.app.ui.theme.RetroTheme
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assert.assertEquals
@@ -17,6 +19,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.border
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -50,7 +54,7 @@ class ScreenshotTest {
             )
     }
 
-    private fun richState(): AppState {
+    internal fun richState(): AppState {
         val t = calcTargets(Gender.MALE, 31, 182, 92.0, ActivityLevel.MODERATE, Goal.LOSE)
         var s = AppState(
             profile = Profile("Gürhan", Gender.MALE, 31, 182, 92.0, ActivityLevel.MODERATE, Goal.LOSE, t.kcal, t.protein, t.carbs, t.fat, MascotLook(1, 0, 2, 1)),
@@ -170,7 +174,7 @@ class ScreenshotTest {
         show(m, Tab.GYM)
         rule.onRoot().captureRoboImage("../docs/screenshots/10_gym.png")
         val stored = m.state.value.gym.items.count { it.x == null }
-        rule.onNodeWithText("Bronz x1").performClick()
+        rule.onNodeWithText("Bronz x1").performScrollTo().performClick()
         // The dialog waits ~1s (shake animation) on the main looper; advance Robolectric's clock.
         repeat(20) { if (m.state.value.chests.size > 3) { rule.mainClock.advanceTimeBy(100); org.robolectric.shadows.ShadowLooper.idleMainLooper(100, java.util.concurrent.TimeUnit.MILLISECONDS); rule.waitForIdle() } }
         rule.waitForIdle()
@@ -318,7 +322,7 @@ class ScreenshotTest {
     }
 
     @Test fun leaderboard() {
-        show(model(richState()), Tab.CALENDAR)
+        show(model(richState()), Tab.STREAK)
         rule.onNodeWithTag("leaderboard").performScrollTo()
         rule.waitForIdle()
         rule.onRoot().captureRoboImage("../docs/screenshots/22_leaderboard.png")
@@ -358,5 +362,105 @@ class ScreenshotTest {
         rule.waitForIdle()
         assertEquals(4, m.state.value.profile!!.look.hat)
         rule.onRoot().captureRoboImage("../docs/screenshots/26_shop_cosmetics.png")
+    }
+
+    @Test fun mascot_activities() {
+        val look = MascotLook(1, 0, 2, 1)
+        val acts = listOf(
+            Activity.WALK to null, Activity.RUN to null, Activity.LIFT to null, Activity.DRINK to null,
+            Activity.JUMP to null, Activity.CHEER to null, Activity.SAD to null, Activity.SLEEP to Curse.SLEEPY,
+            Activity.WADDLE to Curse.FAT, Activity.EAT to Curse.SUGAR, Activity.PANT to Curse.THIRSTY, Activity.YAWN to Curse.SLEEPY,
+        )
+        rule.setContent {
+            CompositionLocalProvider(LocalAnimate provides false) {
+                RetroTheme {
+                    androidx.compose.material3.Surface(color = com.couplefitness.app.ui.theme.Retro.bg) {
+                        androidx.compose.foundation.layout.Column(
+                            androidx.compose.ui.Modifier.padding(6.dp),
+                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+                        ) {
+                            acts.chunked(2).forEachIndexed { row, pair ->
+                                androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                                    pair.forEachIndexed { i, (a, c) ->
+                                        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.weight(1f)) {
+                                            com.couplefitness.app.ui.PixelScene(
+                                                look.copy(hairStyle = (row * 2 + i) % 5, shirt = (row * 2 + i) % 7), c, a, row * 2 + i,
+                                                if (row == 3 && i == 0) 21 else if (row == 2) 18 else 12, 112, 60, 3 + row * 5 + i * 2,
+                                                androidx.compose.ui.Modifier.fillMaxWidth().border(3.dp, com.couplefitness.app.ui.theme.Retro.red),
+                                            )
+                                            androidx.compose.material3.Text("${a.emoji} ${a.label}", color = com.couplefitness.app.ui.theme.Retro.ink, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("../docs/screenshots/27_mascot_activities.png")
+    }
+
+    @Test fun streak_page() {
+        val m = model(richState())
+        show(m, Tab.STREAK)
+        rule.onNodeWithTag("streakScreen").assertExists()
+        rule.onRoot().captureRoboImage("../docs/screenshots/28_streak.png")
+        rule.onNodeWithTag("friendStreaks").performScrollTo()
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("../docs/screenshots/29_friend_streaks.png")
+        // A friend who hasn't done 2 tasks yet gets a "dürt" button.
+        val waiting = m.state.value.friends.filter { !pairStreak(m.state.value, it, now).themToday }
+        waiting.firstOrNull()?.let { f ->
+            rule.onNodeWithTag("streakPoke_${f.id}").performScrollTo().performClick()
+            rule.waitForIdle()
+            assertTrue(m.toasts.value.any { it.contains(f.name) })
+        }
+        m.state.value.friends.filter { it !in waiting }.forEach { rule.onNodeWithTag("streakPoke_${it.id}").assertDoesNotExist() }
+    }
+
+    @Test fun gym_npcs_visitor_and_fall() {
+        val s = richState()
+        val sim = com.couplefitness.app.gym.GymSim(s.gym, seed = 3)
+        sim.step(30_000)
+        sim.setVisitors(listOf(com.couplefitness.app.gym.Visitor("u-y", "Yağmur", s.friends[0].look)))
+        sim.step(12_000)
+        var fell = false
+        repeat(200) { if (!fell) { fell = sim.forceFall(); if (!fell) sim.step(200) } }
+        assertTrue(fell)
+        sim.step(400)
+        val tick = androidx.compose.runtime.mutableIntStateOf(0)
+        rule.setContent {
+            CompositionLocalProvider(LocalAnimate provides false) {
+                RetroTheme {
+                    androidx.compose.material3.Surface(color = com.couplefitness.app.ui.theme.Retro.bg) {
+                        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(8.dp)) {
+                            com.couplefitness.app.ui.screens.GymRoom(s.gym, sim, tick, null, androidx.compose.ui.Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        assertTrue(sim.npcs.any { it.isVisitor })
+        assertTrue(sim.npcs.any { it.state == com.couplefitness.app.gym.NpcState.FALLEN })
+        rule.onRoot().captureRoboImage("../docs/screenshots/30_gym_visitor_fall.png")
+    }
+
+    @Test fun sandbox_edition() {
+        val base = richState().let { it.copy(points = 0, chests = emptyList(), gym = com.couplefitness.app.data.Gym(), friends = emptyList()) }
+        val m = AppModel(null, base, clock = { now }, rnd = Random(1), aiFactory = { _, _ -> FakeAi() }, sandbox = true)
+        assertEquals(com.couplefitness.app.domain.Sandbox.POINTS, m.state.value.points)
+        show(m, Tab.GYM)
+        rule.onRoot().captureRoboImage("../docs/screenshots/31_sandbox_gym.png")
+        rule.onNodeWithText("Profil").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("sandboxPanel").assertExists()
+        m.buyChest(ChestTier.GOLD)
+        rule.onNodeWithText("Puanı doldur").performClick()
+        rule.waitForIdle()
+        assertEquals(com.couplefitness.app.domain.Sandbox.POINTS, m.state.value.points)
+        rule.onRoot().captureRoboImage("../docs/screenshots/32_sandbox_profile.png")
     }
 }

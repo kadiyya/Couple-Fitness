@@ -189,6 +189,8 @@ data class AppState(
     val notifications: NotificationSettings = NotificationSettings(),
     /** Health Connect auto-verification switched on by the user. */
     val healthConnect: Boolean = false,
+    /** Sandbox build: everything was unlocked once (see Sandbox.unlockAll). */
+    val sandboxApplied: Boolean = false,
 )
 
 @Serializable

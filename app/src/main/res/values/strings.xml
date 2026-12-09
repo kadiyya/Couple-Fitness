@@ -1,3 +1,3 @@
 <resources>
-    <string name="app_name">Fit Pals</string>
+    <!-- app_name comes from the product flavor (build.gradle.kts). -->
 </resources>

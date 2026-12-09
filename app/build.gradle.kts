@@ -25,13 +25,31 @@ android {
         applicationId = "com.couplefitness.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         // Optional: put your Firebase project's google-services.json at app/google-services.json and it is built
         // into the app, so friends only tap "Google ile bağlan" (no pasting). Not committed (.gitignore).
         val gs = file("google-services.json")
         val cfg = if (gs.exists()) gs.readText() else ""
         buildConfigField("String", "FIREBASE_CONFIG", "\"" + cfg.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", "") + "\"")
+    }
+
+    // "full" is the real game; "sandbox" is a separate app with 9,999,999 points and everything unlocked,
+    // for trying out the gym, items and cosmetics. Both install side by side.
+    flavorDimensions += "edition"
+    productFlavors {
+        create("full") {
+            dimension = "edition"
+            resValue("string", "app_name", "Fit Pals")
+            buildConfigField("boolean", "SANDBOX", "false")
+        }
+        create("sandbox") {
+            dimension = "edition"
+            applicationIdSuffix = ".sandbox"
+            versionNameSuffix = "-sandbox"
+            resValue("string", "app_name", "Fit Pals Sandbox")
+            buildConfigField("boolean", "SANDBOX", "true")
+        }
     }
 
     buildTypes {

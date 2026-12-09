@@ -3,84 +3,110 @@ package com.couplefitness.app.ui.pixel
 import com.couplefitness.app.data.ChestTier
 import com.couplefitness.app.domain.Catalog
 
-/** 16px per floor tile; 2-wide items are 32x16. Extreme items are 16x24 (showcase). */
+/**
+ * Gym equipment. Floor items are 16px per tile wide and [H] tall (3/4 view: the bottom 16 rows are the
+ * floor footprint, the rest rises above it). Extreme items are 16x24 (showcase).
+ */
 object ItemSprites {
+    const val H = 28
+
     private val cache = HashMap<String, Sprite>()
 
     fun of(id: String): Sprite = cache.getOrPut(id) { build(id).outlined() }
 
     private fun build(id: String): Sprite = when (id) {
-        "dumbbell" -> sprite(16, 16) {
-            rect(1, 8, 3, 6, P.DGREY); rect(12, 8, 3, 6, P.DGREY)
-            rect(4, 10, 8, 2, P.SILVER); vline(2, 9, 4, P.GREY); vline(13, 9, 4, P.GREY)
+        // ---- Floor equipment, drawn in 3/4 top-down view: footprint = bottom 16 rows, height rises above ----
+        "dumbbell" -> sprite(16, H) {
+            rect(1, 15, 14, 3, P.GREY); rect(1, 18, 14, 4, 0xFF33334AL)
+            rect(2, 22, 2, 5, P.DGREY); rect(12, 22, 2, 5, P.DGREY)
+            for ((i, col) in listOf(P.RED, P.BLUE, P.YELLOW).withIndex()) {
+                val x = 2 + i * 4
+                rect(x, 13, 1, 4, col); hline(x + 1, 15, 2, P.SILVER); rect(x + 3, 13, 1, 4, col)
+            }
         }
-        "kettlebell" -> sprite(16, 16) {
-            rect(5, 4, 6, 1, P.DGREY); vline(4, 5, 3, P.DGREY); vline(11, 5, 3, P.DGREY)
-            disc(8, 11, 4, P.DGREY); rect(6, 9, 2, 2, P.GREY); rect(4, 15, 9, 1, P.DGREY)
+        "kettlebell" -> sprite(16, H) {
+            disc(5, 21, 3, P.DGREY); set(4, 20, P.GREY); hline(4, 16, 3, P.DGREY); vline(3, 17, 2, P.DGREY); vline(7, 17, 2, P.DGREY)
+            disc(11, 23, 3, P.GREEN); set(10, 22, P.LGREEN); hline(10, 18, 3, P.GREEN); vline(9, 19, 2, P.GREEN); vline(13, 19, 2, P.GREEN)
         }
-        "yoga_mat" -> sprite(32, 16) {
-            rect(1, 12, 25, 3, P.PURPLE); hline(1, 12, 25, P.PINK)
-            disc(28, 12, 3, P.PURPLE); disc(28, 12, 1, P.PINK)
+        "yoga_mat" -> sprite(32, H) {
+            rect(2, 15, 26, 10, P.PURPLE); hline(2, 17, 26, P.PINK); hline(2, 22, 26, P.PINK); hline(2, 25, 26, darken(P.PURPLE))
+            rect(27, 14, 4, 12, darken(P.PURPLE)); vline(28, 15, 10, P.PINK)
         }
-        "med_ball" -> sprite(16, 16) {
-            disc(8, 10, 5, P.RED); hline(3, 10, 11, P.DRED); rect(5, 7, 2, 2, 0xFFFF8A8AL)
+        "med_ball" -> sprite(16, H) {
+            disc(8, 20, 5, P.RED); hline(3, 20, 11, P.DRED); vline(8, 15, 11, P.DRED); disc(6, 18, 1, 0xFFFF8A8AL)
         }
-        "plant" -> sprite(16, 16) {
-            rect(5, 11, 6, 5, P.BROWN); hline(4, 11, 8, P.DBROWN)
-            disc(8, 7, 3, P.GREEN); disc(5, 5, 2, P.LGREEN); disc(11, 5, 2, P.GREEN); disc(8, 3, 2, P.LGREEN)
+        "plant" -> sprite(16, H) {
+            rect(4, 19, 8, 8, P.BROWN); vline(11, 19, 8, P.DBROWN); rect(3, 17, 10, 2, 0xFFA0522DL); hline(4, 17, 8, P.DBROWN)
+            disc(8, 11, 5, P.GREEN); disc(5, 8, 3, P.LGREEN); disc(11, 8, 3, P.GREEN); disc(8, 4, 3, P.LGREEN)
+            set(6, 12, P.DGREEN); set(10, 6, P.DGREEN); set(7, 3, P.WHITE)
         }
-        "water_cooler" -> sprite(16, 16) {
-            rect(4, 7, 8, 9, P.WHITE); rect(5, 1, 6, 6, P.CYAN); rect(6, 2, 2, 3, 0xFFA0E7FFL)
-            set(6, 9, P.BLUE); set(9, 9, P.RED); rect(5, 12, 6, 1, P.GREY)
+        "water_cooler" -> sprite(16, H) {
+            rect(4, 12, 8, 14, P.WHITE); vline(11, 12, 14, P.LGREY); rect(4, 11, 8, 1, P.LGREY)
+            rect(5, 1, 6, 10, P.CYAN); vline(6, 2, 7, 0xFFA0E7FFL); rect(6, 10, 4, 1, P.BLUE)
+            set(6, 15, P.BLUE); set(9, 15, P.RED); rect(5, 18, 6, 1, P.GREY); rect(4, 26, 2, 1, P.GREY); rect(10, 26, 2, 1, P.GREY)
         }
-        "bench" -> sprite(32, 16) {
-            rect(3, 8, 26, 3, P.RED); hline(3, 8, 26, 0xFFFF6B6BL)
-            rect(5, 11, 2, 5, P.DGREY); rect(25, 11, 2, 5, P.DGREY); rect(4, 15, 24, 1, P.DGREY)
+        "bench" -> sprite(32, H) {
+            rect(3, 4, 2, 20, P.DGREY); rect(27, 4, 2, 20, P.DGREY)
+            rect(6, 15, 20, 5, P.RED); hline(6, 15, 20, 0xFFFF6B6BL); rect(6, 20, 20, 2, P.DRED)
+            rect(8, 22, 2, 4, P.DGREY); rect(22, 22, 2, 4, P.DGREY)
+            hline(0, 7, 32, P.SILVER); rect(0, 4, 2, 7, P.OUT); rect(30, 4, 2, 7, P.OUT)
+            rect(1, 24, 6, 2, P.DGREY); rect(25, 24, 6, 2, P.DGREY)
         }
-        "treadmill" -> sprite(32, 16) {
-            rect(2, 13, 26, 2, P.OUT); rect(3, 12, 24, 1, P.DGREY)
-            vline(26, 3, 10, P.GREY); vline(27, 3, 10, P.GREY)
-            rect(23, 1, 7, 3, P.DBLUE); set(25, 2, P.LGREEN); set(27, 2, P.RED)
-            hline(18, 6, 9, P.GREY)
+        "treadmill" -> sprite(32, H) {
+            rect(1, 17, 25, 8, P.DGREY); rect(2, 18, 23, 6, 0xFF22223AL)
+            for (x in 4 until 25 step 4) vline(x, 18, 6, 0xFF34344FL)
+            rect(1, 25, 25, 2, 0xFF33334AL)
+            vline(25, 6, 14, P.GREY); vline(29, 6, 18, P.GREY); hline(14, 10, 12, P.GREY)
+            rect(24, 2, 7, 6, P.DBLUE); rect(25, 3, 5, 3, 0xFF1B4332L); set(26, 4, P.LGREEN); set(28, 4, P.RED)
         }
-        "bike" -> sprite(32, 16) {
-            disc(9, 12, 3, P.DGREY); disc(9, 12, 1, P.GREY)
-            line(9, 12, 18, 6, P.RED); line(18, 6, 22, 13, P.RED); rect(18, 14, 8, 2, P.DGREY)
-            rect(15, 5, 5, 1, P.OUT); line(22, 13, 24, 3, P.GREY); rect(23, 2, 4, 1, P.OUT)
+        "bike" -> sprite(32, H) {
+            rect(4, 24, 24, 2, P.DGREY); rect(3, 23, 4, 3, P.DGREY); rect(25, 23, 4, 3, P.DGREY)
+            disc(23, 18, 5, P.DGREY); disc(23, 18, 3, P.GREY); disc(23, 18, 1, P.DGREY)
+            thick(12, 23, 14, 12, P.RED); thick(13, 17, 21, 15, P.RED); thick(21, 18, 23, 7, P.RED)
+            rect(10, 10, 7, 2, P.OUT); rect(21, 6, 6, 2, P.OUT); set(26, 5, P.OUT)
         }
-        "punching_bag" -> sprite(16, 16) {
-            vline(8, 0, 3, P.GREY); rect(4, 3, 8, 12, P.DRED); rect(5, 4, 2, 10, P.RED)
-            hline(4, 6, 8, P.OUT); hline(4, 12, 8, P.OUT)
+        "punching_bag" -> sprite(16, H) {
+            rect(3, 24, 10, 3, P.DGREY)
+            rect(4, 4, 8, 20, P.DRED); rect(5, 3, 6, 1, P.DRED); vline(5, 5, 17, P.RED); vline(11, 4, 20, 0xFF6A040FL)
+            hline(4, 8, 8, P.OUT); hline(4, 19, 8, P.OUT); rect(6, 1, 4, 2, P.DGREY)
         }
-        "pullup_bar" -> sprite(32, 16) {
-            rect(4, 1, 2, 15, P.DGREY); rect(26, 1, 2, 15, P.DGREY)
-            hline(4, 2, 24, P.SILVER); hline(2, 15, 6, P.DGREY); hline(24, 15, 6, P.DGREY)
+        "pullup_bar" -> sprite(32, H) {
+            rect(8, 19, 16, 7, 0xFF3A3D5CL)
+            rect(3, 2, 3, 23, P.DGREY); vline(4, 3, 21, P.GREY); rect(26, 2, 3, 23, P.DGREY); vline(27, 3, 21, P.GREY)
+            hline(3, 3, 26, P.SILVER); hline(3, 4, 26, P.GREY)
+            rect(1, 24, 7, 3, P.DGREY); rect(24, 24, 7, 3, P.DGREY)
         }
-        "mirror" -> sprite(32, 16) {
-            rect(2, 1, 28, 14, P.GOLD); rect(4, 3, 24, 10, 0xFFBDE0FEL)
-            line(7, 11, 12, 4, P.WHITE); line(10, 11, 15, 4, P.WHITE)
+        "mirror" -> sprite(32, H) {
+            rect(2, 1, 28, 23, P.GOLD); rect(4, 3, 24, 19, 0xFFBDE0FEL); rect(4, 15, 24, 7, 0xFFA2D2FFL)
+            line(7, 13, 13, 5, P.WHITE); line(10, 13, 16, 5, P.WHITE); line(20, 18, 24, 14, P.WHITE)
+            rect(4, 24, 24, 3, P.DBROWN)
         }
-        "speaker" -> sprite(16, 16) {
-            rect(3, 2, 10, 14, P.OUT); disc(8, 11, 3, P.DGREY); disc(8, 11, 1, P.GREY); disc(8, 5, 1, P.DGREY)
+        "speaker" -> sprite(16, H) {
+            rect(3, 5, 10, 21, 0xFF22223AL); rect(3, 3, 10, 2, P.DGREY)
+            disc(8, 10, 2, P.DGREY); set(8, 10, P.GREY); disc(8, 19, 3, P.DGREY); disc(8, 19, 1, P.GREY); set(11, 6, P.LGREEN)
         }
-        "squat_rack" -> sprite(32, 16) {
-            rect(5, 0, 2, 16, P.DGREY); rect(25, 0, 2, 16, P.DGREY); hline(5, 0, 22, P.DGREY)
-            hline(2, 6, 28, P.SILVER); rect(1, 3, 3, 7, P.OUT); rect(28, 3, 3, 7, P.OUT)
-            hline(3, 15, 26, P.DGREY)
+        "squat_rack" -> sprite(32, H) {
+            rect(0, 18, 32, 8, 0xFF9C6644L); for (x in 0 until 32 step 8) vline(x, 18, 8, 0xFF7F5539L); hline(0, 26, 32, 0xFF7F5539L)
+            rect(3, 0, 2, 22, P.DGREY); rect(27, 0, 2, 22, P.DGREY); hline(3, 0, 26, P.DGREY)
+            rect(5, 9, 2, 2, P.GREY); rect(25, 9, 2, 2, P.GREY)
+            hline(0, 8, 32, P.SILVER); rect(0, 5, 2, 7, P.OUT); rect(30, 5, 2, 7, P.OUT); rect(2, 6, 1, 5, P.DGREY); rect(29, 6, 1, 5, P.DGREY)
         }
-        "rower" -> sprite(32, 16) {
-            hline(2, 13, 28, P.DGREY); rect(2, 14, 2, 2, P.DGREY); rect(27, 14, 2, 2, P.DGREY)
-            disc(25, 9, 4, P.BLUE); disc(25, 9, 1, P.CYAN); rect(10, 11, 5, 2, P.OUT); line(20, 6, 16, 9, P.GREY)
+        "rower" -> sprite(32, H) {
+            rect(2, 20, 24, 2, P.DGREY); rect(2, 22, 24, 1, 0xFF33334AL); rect(2, 23, 2, 3, P.DGREY)
+            rect(24, 12, 7, 12, P.BLUE); rect(24, 12, 7, 2, P.CYAN); disc(27, 18, 2, P.DBLUE)
+            line(24, 12, 21, 6, P.GREY); rect(19, 4, 4, 3, P.OUT); set(20, 5, P.LGREEN)
+            rect(8, 17, 5, 3, P.OUT); rect(19, 17, 3, 4, P.DGREY)
         }
-        "cable" -> sprite(32, 16) {
-            rect(3, 0, 3, 16, P.DGREY); rect(26, 0, 3, 16, P.DGREY); hline(3, 0, 26, P.DGREY)
-            rect(13, 4, 6, 9, P.GREY); for (i in 0..3) hline(13, 5 + i * 2, 6, P.DGREY)
-            vline(8, 2, 10, P.SILVER); vline(23, 2, 10, P.SILVER); hline(2, 15, 28, P.OUT)
+        "cable" -> sprite(32, H) {
+            rect(0, 24, 32, 3, 0xFF33334AL)
+            rect(2, 0, 2, 25, P.DGREY); rect(28, 0, 2, 25, P.DGREY); hline(2, 0, 28, P.DGREY)
+            rect(13, 7, 6, 16, P.GREY); for (i in 0..6) hline(13, 8 + i * 2, 6, P.DGREY)
+            vline(16, 1, 6, P.SILVER); disc(16, 2, 1, P.GREY); hline(10, 14, 12, P.SILVER)
         }
-        "trophy" -> sprite(16, 16) {
-            rect(4, 1, 8, 6, P.GOLD); rect(5, 2, 2, 3, P.YELLOW)
-            set(3, 2, P.GOLD); set(2, 3, P.GOLD); set(12, 2, P.GOLD); set(13, 3, P.GOLD)
-            rect(7, 7, 2, 4, P.GOLD); rect(4, 11, 8, 2, P.DBROWN); rect(3, 13, 10, 3, P.BROWN)
+        "trophy" -> sprite(16, H) {
+            rect(3, 16, 10, 11, 0xFF6B4630L); rect(3, 15, 10, 2, P.BROWN); rect(6, 20, 4, 2, P.GOLD)
+            rect(5, 3, 6, 6, P.GOLD); vline(6, 4, 4, P.YELLOW); set(4, 4, P.GOLD); set(3, 5, P.GOLD); set(11, 4, P.GOLD); set(12, 5, P.GOLD)
+            rect(7, 9, 2, 3, P.GOLD); rect(5, 12, 6, 2, P.DBROWN)
         }
         // ---- Extreme sports gear (16x24, shown in the showcase) ----
         "paraglider" -> sprite(16, 24) {

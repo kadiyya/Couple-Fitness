@@ -1,6 +1,7 @@
 package com.couplefitness.app.domain
 
 import com.couplefitness.app.data.AppState
+import com.couplefitness.app.data.Friend
 import com.couplefitness.app.data.MascotLook
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -106,3 +107,20 @@ fun pokeText(name: String, emoji: String) = when (emoji) {
     "👏" -> "$name seni alkışlıyor 👏"
     else -> "$name: $emoji"
 }
+
+/** A Duolingo-style "friend streak": consecutive days both of us did at least 2 tasks. */
+data class PairStreak(val friend: Friend, val days: Int, val meToday: Boolean, val themToday: Boolean)
+
+fun pairStreak(s: AppState, f: Friend, now: LocalDateTime): PairStreak {
+    val today = now.toLocalDate()
+    fun both(d: LocalDate) = s.day(d).qualifies() && friendDone(f, d, now).size >= Rules.MIN_TASKS_FOR_STREAK
+    return PairStreak(
+        f, streakEnding(today, ::both),
+        s.day(today).qualifies(), friendDone(f, today, now).size >= Rules.MIN_TASKS_FOR_STREAK,
+    )
+}
+
+/** Monday → Sunday of this week: true = qualifying day, null = still to come. */
+fun AppState.weekFlames(today: LocalDate): List<Boolean?> =
+    generateSequence(weekRange(today).start) { it.plusDays(1) }.take(7)
+        .map { d -> if (d.isAfter(today)) null else day(d).qualifies() }.toList()

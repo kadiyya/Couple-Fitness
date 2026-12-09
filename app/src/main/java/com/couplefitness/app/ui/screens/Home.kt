@@ -45,7 +45,9 @@ import com.couplefitness.app.SyncStatus
 import com.couplefitness.app.sync.FriendCodes
 import com.couplefitness.app.data.*
 import com.couplefitness.app.domain.*
+import com.couplefitness.app.ui.HeroMascot
 import com.couplefitness.app.ui.MascotBox
+import com.couplefitness.app.ui.pixel.activitiesFor
 import com.couplefitness.app.ui.PixelBar
 import com.couplefitness.app.ui.StatChip
 import com.couplefitness.app.ui.pixel.moodFor
@@ -78,27 +80,34 @@ fun HomeScreen(model: AppModel, state: AppState, chat: MealChat, initialPage: In
             if (state.friends.isNotEmpty()) StatChip("ekip", "${state.groupStreak(today, now)}🤝", Retro.green)
         }
 
-        // ---- Mascot boxes (me + friends) ----
+        // ---- My mascot, big, living in its own little world ----
+        val myCurse = curseFor(day.mainDone, today, now, profile.nicknameHour)
+        HeroMascot(
+            profile.look, myCurse, day.mainDone, displayName(profile.name, myCurse), now.hour,
+            Modifier.padding(horizontal = 12.dp),
+        )
+
+        // ---- Friends' mascots ----
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.testTag("mascots"),
         ) {
-            item {
-                val curse = curseFor(day.mainDone, today, now, profile.nicknameHour)
-                MascotBox(profile.look, curse, moodFor(day.mainDone.size), displayName(profile.name, curse), 96.dp, highlight = true, badge = "${day.mainDone.size}/4")
-            }
             items(state.friends, key = { it.id }) { f ->
                 val done = friendDone(f, today, now)
                 val curse = curseFor(done, today, now, profile.nicknameHour)
-                MascotBox(f.look, curse, moodFor(done.size), displayName(f.name, curse), 96.dp, badge = "${done.size}/4", bubble = bubbles[f.id]) { friendDetail = f }
+                MascotBox(
+                    f.look, curse, moodFor(done.size), displayName(f.name, curse), 76.dp,
+                    badge = "${done.size}/4", bubble = bubbles[f.id],
+                    acts = activitiesFor(done, curse, now.hour), seed = f.id.toInt(), hour = now.hour,
+                ) { friendDetail = f }
             }
             item {
                 Column(Modifier.clickable { addFriend = true }, horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
-                        Modifier.size(96.dp).border(3.dp, Retro.red.copy(alpha = 0.5f)),
+                        Modifier.size(76.dp).border(3.dp, Retro.red.copy(alpha = 0.5f)),
                         contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Default.Add, "Arkadaş ekle", tint = Retro.dim, modifier = Modifier.size(36.dp)) }
+                    ) { Icon(Icons.Default.Add, "Arkadaş ekle", tint = Retro.dim, modifier = Modifier.size(30.dp)) }
                     Text("Arkadaş ekle", style = MaterialTheme.typography.labelMedium, color = Retro.dim)
                 }
             }
@@ -134,19 +143,7 @@ fun HomeScreen(model: AppModel, state: AppState, chat: MealChat, initialPage: In
     if (showSheet) MealSheet(model, chat, profile, day) { showSheet = false }
     visitGym?.let { f ->
         val g = friendGym(f)
-        if (g != null) AlertDialog(
-            onDismissRequest = { visitGym = null },
-            title = { Text("${f.name}'in salonu") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GymCanvas(g, null, Modifier.fillMaxWidth()) { _, _ -> }
-                    Text("${Catalog.levelNames[g.level]} · ${g.items.count { !Catalog.item(it.itemId).isExtreme }} eşya", fontSize = 12.sp, color = Retro.dim)
-                    val ext = g.items.filter { Catalog.item(it.itemId).isExtreme }
-                    if (ext.isNotEmpty()) Text("Vitrin: " + ext.joinToString { Catalog.item(it.itemId).name }, fontSize = 12.sp, color = rarityColor(Rarity.EXTREME))
-                }
-            },
-            confirmButton = { TextButton({ visitGym = null }) { Text("Kapat") } },
-        )
+        if (g != null) FriendGymDialog(model, f, g) { visitGym = null }
     }
     if (addFriend) AddFriendDialog(model, { addFriend = false }) { n, g -> model.addFriend(n, g); addFriend = false }
     friendDetail?.let { f ->
@@ -287,7 +284,7 @@ private fun AddSideQuestDialog(onDismiss: () -> Unit, onAdd: (String, Int, Int?)
 }
 
 @Composable
-private fun AddFriendDialog(model: AppModel, onDismiss: () -> Unit, onAddDemo: (String, Gender) -> Unit) {
+internal fun AddFriendDialog(model: AppModel, onDismiss: () -> Unit, onAddDemo: (String, Gender) -> Unit) {
     val status by model.syncStatus.collectAsState()
     val online = status as? SyncStatus.Online
     var demo by remember { mutableStateOf(online == null) }

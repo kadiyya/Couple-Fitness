@@ -3,7 +3,7 @@
 import { test, before, after, beforeEach } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, deleteDoc, addDoc, collection, getDocs } from 'firebase/firestore';
+import { doc, getDoc, setDoc, deleteDoc, addDoc, collection, getDocs, serverTimestamp } from 'firebase/firestore';
 
 let env;
 before(async () => {
@@ -65,4 +65,19 @@ test('pokes: signed with own uid, only the owner reads/clears', async () => {
   await assertFails(getDocs(collection(other(), 'users/alice/pokes')));
   const snap = await assertSucceeds(getDocs(collection(me(), 'users/alice/pokes')));
   await assertSucceeds(deleteDoc(snap.docs[0].ref));
+});
+
+test('gym visitors: only as yourself, with server time; only the owner sees them', async () => {
+  const v = { name: 'Bob', look: { skin: 2 }, at: serverTimestamp() };
+  await assertSucceeds(setDoc(doc(other(), 'users/alice/visitors/bob'), v));
+  await assertSucceeds(setDoc(doc(other(), 'users/alice/visitors/bob'), v)); // heartbeat
+  await assertFails(setDoc(doc(other(), 'users/alice/visitors/carol'), v)); // impersonation
+  await assertFails(setDoc(doc(other(), 'users/alice/visitors/bob'), { ...v, at: new Date(2020, 1, 1) })); // fake time
+  await assertFails(setDoc(doc(other(), 'users/alice/visitors/bob'), { ...v, extra: 1 }));
+  await assertFails(setDoc(doc(me(), 'users/alice/visitors/alice'), { ...v, name: 'Alice' })); // own gym
+  await assertFails(getDocs(collection(other(), 'users/alice/visitors')));
+  await assertSucceeds(getDocs(collection(me(), 'users/alice/visitors')));
+  await assertSucceeds(deleteDoc(doc(me(), 'users/alice/visitors/bob'))); // owner clears stale presence
+  await assertSucceeds(setDoc(doc(other(), 'users/alice/visitors/bob'), v));
+  await assertSucceeds(deleteDoc(doc(other(), 'users/alice/visitors/bob'))); // visitor leaves
 });

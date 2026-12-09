@@ -22,7 +22,7 @@ import com.couplefitness.app.data.Rarity
 import com.couplefitness.app.domain.Catalog
 import com.couplefitness.app.domain.Cosmetics
 import com.couplefitness.app.data.MascotLook
-import com.couplefitness.app.ui.pixel.mascotSprite
+import com.couplefitness.app.ui.pixel.portrait
 import androidx.compose.ui.platform.testTag
 import com.couplefitness.app.ui.pixel.ItemSprites
 import com.couplefitness.app.ui.pixel.SpriteImage
@@ -53,7 +53,7 @@ fun ShopScreen(model: AppModel, state: AppState) {
                                 .testTag("cosmetic_${c.id}"),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            SpriteImage(mascotSprite(look, null, 1, 0), Modifier.size(44.dp))
+                            SpriteImage(portrait(look), Modifier.size(44.dp))
                             Text(c.name, fontSize = 9.sp, textAlign = TextAlign.Center, maxLines = 2, minLines = 2)
                             Text(if (owned) "Sende ✓" else "${c.price}", color = if (owned) Retro.green else if (state.points >= c.price) Retro.gold else Retro.dim, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                         }

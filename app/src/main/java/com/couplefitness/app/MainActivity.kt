@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
                     builtInFirebaseConfig = BuildConfig.FIREBASE_CONFIG,
                     health = HealthConnectSource(ctx),
                     notifier = { title, text -> Notifier.post(ctx, (System.currentTimeMillis() % 100000).toInt() + 10, title, text, friends = true) },
+                    sandbox = BuildConfig.SANDBOX,
                 )
             }
             RetroTheme { App(model!!) }
@@ -73,6 +74,7 @@ class MainActivity : ComponentActivity() {
 
 enum class Tab(val label: String, val icon: ImageVector) {
     HOME("Görevler", Icons.Default.CheckBox),
+    STREAK("Seri", Icons.Default.LocalFireDepartment),
     CALENDAR("Takvim", Icons.Default.CalendarMonth),
     GYM("Salon", Icons.Default.FitnessCenter),
     SHOP("Mağaza", Icons.Default.Storefront),
@@ -115,7 +117,7 @@ fun App(model: AppModel, startTab: Tab = Tab.HOME) {
                     Tab.entries.forEach { t ->
                         NavigationBarItem(
                             selected = tab == t, onClick = { tab = t },
-                            icon = { Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 10.sp) },
+                            icon = { Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 9.sp, maxLines = 1) },
                             colors = NavigationBarItemDefaults.colors(indicatorColor = Retro.gold, selectedIconColor = Retro.outline),
                         )
                     }
@@ -125,6 +127,7 @@ fun App(model: AppModel, startTab: Tab = Tab.HOME) {
             Box(Modifier.padding(pad).consumeWindowInsets(pad).imePadding()) {
                 when (tab) {
                     Tab.HOME -> HomeScreen(model, state, chat)
+                    Tab.STREAK -> StreakScreen(model, state)
                     Tab.CALENDAR -> CalendarScreen(state, model.clock())
                     Tab.GYM -> GymScreen(model, state)
                     Tab.SHOP -> ShopScreen(model, state)

@@ -11,6 +11,8 @@ import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.couplefitness.app.data.MascotLook
+import com.couplefitness.app.gym.Visitor
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.*
@@ -28,9 +30,12 @@ object FirebaseConfig {
         val projectId = root["project_info"]?.jsonObject?.get("project_id")?.jsonPrimitive?.contentOrNull
             ?: throw SyncException("project_id bulunamadı.")
         val clients = root["client"]?.jsonArray.orEmpty().map { it.jsonObject }
-        val client = clients.firstOrNull {
-            it["client_info"]?.jsonObject?.get("android_client_info")?.jsonObject?.get("package_name")?.jsonPrimitive?.contentOrNull == packageName
-        } ?: throw SyncException("Firebase'de '$packageName' paket adıyla bir Android uygulaması kayıtlı değil.")
+        fun pkg(c: kotlinx.serialization.json.JsonObject) =
+            c["client_info"]?.jsonObject?.get("android_client_info")?.jsonObject?.get("package_name")?.jsonPrimitive?.contentOrNull
+        // The sandbox build (….sandbox) can share the main app's registration.
+        val client = clients.firstOrNull { pkg(it) == packageName }
+            ?: clients.firstOrNull { pkg(it) == packageName.removeSuffix(".sandbox") }
+            ?: throw SyncException("Firebase'de '$packageName' paket adıyla bir Android uygulaması kayıtlı değil.")
         val appId = client["client_info"]?.jsonObject?.get("mobilesdk_app_id")?.jsonPrimitive?.contentOrNull
             ?: throw SyncException("mobilesdk_app_id bulunamadı.")
         val apiKey = client["api_key"]?.jsonArray?.firstOrNull()?.jsonObject?.get("current_key")?.jsonPrimitive?.contentOrNull
@@ -141,6 +146,21 @@ class FirebaseFriendSync(
         Unit
     }
 
+    private var visiting: String? = null
+
+    override suspend fun setVisiting(ownerUid: String?, name: String, look: MascotLook) = wrap("Ziyaret bildirilemedi") {
+        val prev = visiting
+        if (prev != null && prev != ownerUid) {
+            runCatching { db.collection("users").document(prev).collection("visitors").document(me).delete().await() }
+        }
+        visiting = ownerUid
+        if (ownerUid != null) {
+            db.collection("users").document(ownerUid).collection("visitors").document(me)
+                .set(mapOf("name" to name.take(40), "look" to UserDoc.lookToMap(look), "at" to FieldValue.serverTimestamp())).await()
+        }
+        Unit
+    }
+
     override suspend fun linkGoogle(idToken: String): GoogleLink = wrap("Google ile bağlanılamadı") {
         val cred = GoogleAuthProvider.getCredential(idToken, null)
         val user = auth.currentUser
@@ -167,6 +187,7 @@ class FirebaseFriendSync(
         onIncoming: (added: List<String>, removed: List<String>) -> Unit,
         onError: (String) -> Unit,
         onPoke: (from: String, emoji: String) -> Unit,
+        onVisitors: (List<Visitor>) -> Unit,
     ): Closeable {
         val regs = mutableListOf<ListenerRegistration>()
         val uid = me
@@ -190,6 +211,16 @@ class FirebaseFriendSync(
                 if (from != null && emoji != null) onPoke(from, emoji)
                 d.reference.delete()
             }
+        }
+        regs += db.collection("users").document(uid).collection("visitors").addSnapshotListener { snap, err ->
+            if (err != null) { onError("Senkron hatası: ${err.message}"); return@addSnapshotListener }
+            val now = System.currentTimeMillis()
+            onVisitors(snap!!.documents.mapNotNull { d ->
+                val at = d.getTimestamp("at")?.toDate()?.time ?: now
+                // Clean up presence left behind by visitors whose app was killed.
+                if (now - at > 10 * 60_000L) { d.reference.delete(); return@mapNotNull null }
+                d.data?.let { UserDoc.visitorFromMap(d.id, it, at) }
+            })
         }
         return Closeable { regs.forEach { it.remove() } }
     }

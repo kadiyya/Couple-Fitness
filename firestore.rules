@@ -33,6 +33,18 @@ service cloud.firestore {
           && request.resource.data.emoji is string && request.resource.data.emoji.size() <= 8;
         allow read, delete: if request.auth != null && request.auth.uid == uid;
       }
+
+      // Live presence: "I'm looking at your gym right now". A visitor writes only the doc named
+      // after themself (with the server time, as a heartbeat); the gym owner sees and can clear them.
+      match /visitors/{visitorUid} {
+        allow create, update: if request.auth != null && request.auth.uid == visitorUid && visitorUid != uid
+          && request.resource.data.keys().hasOnly(['name', 'look', 'at'])
+          && request.resource.data.name is string && request.resource.data.name.size() <= 40
+          && request.resource.data.look is map
+          && request.resource.data.at == request.time;
+        allow delete: if request.auth != null && (request.auth.uid == visitorUid || request.auth.uid == uid);
+        allow read: if request.auth != null && request.auth.uid == uid;
+      }
     }
 
     // Friend codes: anyone signed in can look one up; a code can only be

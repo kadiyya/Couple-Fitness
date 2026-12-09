@@ -60,7 +60,10 @@ object Catalog {
     const val COLOR_PRICE = 300
 
     /** Floor grid per gym level: columns x rows. */
-    fun gridFor(level: Int): Pair<Int, Int> = Pair(6 + 2 * level, 4 + level)
+    fun gridFor(level: Int): Pair<Int, Int> = Pair(8 + 2 * level, 6 + level)
+
+    /** The entrance tile (bottom row, middle): customers walk in here, nothing can be placed on it. */
+    fun doorFor(level: Int): Pair<Int, Int> = gridFor(level).let { (c, r) -> Pair(c / 2, r - 1) }
     fun showcaseSlots(level: Int): Int = 3 + 2 * level
     val upgradeCosts = listOf(1500, 3500, 7000)
     val maxLevel get() = upgradeCosts.size

@@ -6,6 +6,7 @@ import com.couplefitness.app.data.MainTask
 import com.couplefitness.app.data.MascotLook
 import com.couplefitness.app.data.OwnedItem
 import com.couplefitness.app.domain.RemoteUser
+import com.couplefitness.app.gym.Visitor
 import java.io.Closeable
 
 /** What I publish about myself. */
@@ -55,7 +56,14 @@ interface FriendSync {
         onIncoming: (added: List<String>, removed: List<String>) -> Unit,
         onError: (String) -> Unit,
         onPoke: (from: String, emoji: String) -> Unit = { _, _ -> },
+        onVisitors: (List<Visitor>) -> Unit = {},
     ): Closeable
+
+    /**
+     * Live presence: marks me as looking at [ownerUid]'s gym right now (call again every ~30 s as a heartbeat),
+     * or, with null, leaves the gym I was in. The owner sees me walking around their gym.
+     */
+    suspend fun setVisiting(ownerUid: String?, name: String, look: MascotLook) {}
 
     /** Fetches users by uid (used for incoming adds). */
     suspend fun fetch(uids: List<String>): List<RemoteUser>
@@ -83,10 +91,7 @@ object UserDoc {
     fun toMap(me: MyPublicData, code: String?): Map<String, Any?> = mapOf(
         "name" to me.name,
         "gender" to me.gender.name,
-        "look" to mapOf(
-            "skin" to me.look.skin, "hair" to me.look.hair, "hairStyle" to me.look.hairStyle, "shirt" to me.look.shirt,
-            "hat" to me.look.hat, "glasses" to me.look.glasses,
-        ),
+        "look" to lookToMap(me.look),
         "code" to code,
         "days" to tasksMap(me.days),
         "verified" to tasksMap(me.verified),
@@ -119,15 +124,29 @@ object UserDoc {
         (list as? List<*>).orEmpty().mapNotNull { t -> runCatching { MainTask.valueOf(t as String) }.getOrNull() }.toSet()
     }
 
+    fun lookToMap(l: MascotLook) = mapOf(
+        "skin" to l.skin, "hair" to l.hair, "hairStyle" to l.hairStyle, "shirt" to l.shirt, "hat" to l.hat, "glasses" to l.glasses,
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    fun lookFromMap(m: Any?): MascotLook {
+        val l = m as? Map<String, Any?> ?: emptyMap()
+        fun n(k: String) = (l[k] as? Number)?.toInt() ?: 0
+        return MascotLook(n("skin"), n("hair"), n("hairStyle"), n("shirt"), n("hat"), n("glasses"))
+    }
+
+    /** A visitor presence document (users/{owner}/visitors/{visitor}). */
+    fun visitorFromMap(uid: String, m: Map<String, Any?>, seenAt: Long): Visitor? {
+        val name = m["name"] as? String ?: return null
+        return Visitor(uid, name.take(16), lookFromMap(m["look"]), seenAt = seenAt)
+    }
+
     @Suppress("UNCHECKED_CAST")
     fun fromMap(uid: String, m: Map<String, Any?>): RemoteUser? {
         val name = m["name"] as? String ?: return null
         val gender = runCatching { Gender.valueOf(m["gender"] as String) }.getOrDefault(Gender.MALE)
-        val l = m["look"] as? Map<String, Any?> ?: emptyMap()
-        fun n(k: String) = (l[k] as? Number)?.toInt() ?: 0
         return RemoteUser(
-            uid, name.take(16), gender,
-            MascotLook(n("skin"), n("hair"), n("hairStyle"), n("shirt"), n("hat"), n("glasses")),
+            uid, name.take(16), gender, lookFromMap(m["look"]),
             tasksFrom(m["days"]), tasksFrom(m["verified"]), gymFromMap(m["gym"] as? Map<String, Any?>),
         )
     }

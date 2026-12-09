@@ -23,6 +23,9 @@ class FakeBackend {
     val codes = mutableMapOf<String, String>()
     val incoming = mutableMapOf<String, MutableMap<String, Boolean>>() // to -> (from -> removed)
     val pokes = mutableMapOf<String, MutableList<Pair<String, String>>>() // to -> [(from, emoji)]
+    /** Gym presence: owner uid → (visitor uid → visitor with last heartbeat). */
+    val visitors = mutableMapOf<String, MutableMap<String, com.couplefitness.app.gym.Visitor>>()
+    var clockMs = 1_000_000L
     /** Google account → uid that owns it. */
     val google = mutableMapOf<String, String>()
     private val listeners = mutableListOf<() -> Unit>()
@@ -41,6 +44,13 @@ class FakeSync(private val b: FakeBackend, private var uid: String, private val 
     }
     override suspend fun poke(uid: String, emoji: String) {
         b.pokes.getOrPut(uid) { mutableListOf() } += this.uid to emoji
+        b.fire()
+    }
+    private var visiting: String? = null
+    override suspend fun setVisiting(ownerUid: String?, name: String, look: MascotLook) {
+        visiting?.let { if (it != ownerUid) b.visitors[it]?.remove(uid) }
+        visiting = ownerUid
+        if (ownerUid != null) b.visitors.getOrPut(ownerUid) { mutableMapOf() }[uid] = com.couplefitness.app.gym.Visitor(uid, name, look, seenAt = b.clockMs)
         b.fire()
     }
     override suspend fun ensureFriendCode(existing: String?): String {
@@ -74,7 +84,9 @@ class FakeSync(private val b: FakeBackend, private var uid: String, private val 
         onIncoming: (List<String>, List<String>) -> Unit,
         onError: (String) -> Unit,
         onPoke: (String, String) -> Unit,
+        onVisitors: (List<com.couplefitness.app.gym.Visitor>) -> Unit,
     ): Closeable = b.listen {
+        onVisitors(b.visitors[uid]?.values?.toList().orEmpty())
         b.pokes[uid]?.let { list -> val copy = list.toList(); list.clear(); copy.forEach { (f, e) -> onPoke(f, e) } }
         val inbox = b.incoming[uid]
         if (!inbox.isNullOrEmpty()) {
@@ -247,5 +259,47 @@ class SyncTest {
         idle()
         assertEquals("u-anon1", fresh.state.value.sync.uid)
         assertEquals(SyncStatus.Online(code), fresh.syncStatus.value)
+    }
+
+    @Test fun live_visitors_show_up_in_my_gym_and_leave() {
+        val b = FakeBackend()
+        val gurhan = phone(b, "u-gurhan", "Gürhan", Gender.MALE).also { it.nowMs = { b.clockMs } }
+        val yagmur = phone(b, "u-yagmur", "Yağmur", Gender.FEMALE).also { it.nowMs = { b.clockMs } }
+        idle()
+        yagmur.addFriendByCode((gurhan.syncStatus.value as SyncStatus.Online).code)
+        idle()
+        assertTrue(gurhan.myGymVisitors.value.isEmpty())
+
+        // Yağmur opens Gürhan's gym: he sees her walking around in it.
+        val gOnY = yagmur.state.value.friends.single()
+        yagmur.visitFriendGym(gOnY)
+        idle(500)
+        val v = gurhan.myGymVisitors.value.single()
+        assertEquals("u-yagmur", v.uid)
+        assertEquals("Yağmur", v.name)
+        assertEquals(yagmur.state.value.profile!!.look, v.look)
+
+        // Heartbeats keep her there past the freshness window...
+        b.clockMs += VISITOR_TTL_MS - 1000
+        idle(VISITOR_HEARTBEAT_MS)
+        b.clockMs += VISITOR_TTL_MS - 1000
+        gurhan.gymOpened(true)
+        idle(5500)
+        assertEquals(1, gurhan.myGymVisitors.value.count { it.uid == "u-yagmur" })
+
+        // ...and closing the gym removes her.
+        yagmur.visitFriendGym(null)
+        idle(500)
+        assertTrue(gurhan.myGymVisitors.value.none { it.uid == "u-yagmur" })
+
+        // A visitor whose app died (no heartbeat) disappears after the window.
+        b.visitors.getOrPut("u-gurhan") { mutableMapOf() }["u-ghost"] =
+            com.couplefitness.app.gym.Visitor("u-ghost", "Hayalet", MascotLook(), seenAt = b.clockMs)
+        b.fire()
+        assertEquals(1, gurhan.myGymVisitors.value.count { it.uid == "u-ghost" })
+        b.clockMs += VISITOR_TTL_MS + 1
+        idle(5500)
+        assertTrue(gurhan.myGymVisitors.value.none { it.uid == "u-ghost" })
+        gurhan.gymOpened(false)
     }
 }
